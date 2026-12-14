@@ -39,17 +39,29 @@ export class PoliceSystem {
   ) {}
 
   get escapeTime() {
-    return 9 + this.stars * 3;
+    return 6 + this.stars * 2.5;
   }
 
   report(crime: Crime, witnessed = true) {
     if (!witnessed && this.stars === 0) return;
     const add: Record<Crime, number> = { carjack: 1, pedHit: 1, copHit: 1, crash: 1, explosion: 1, missionHeat: 0 };
     const min: Record<Crime, number> = { carjack: 1, pedHit: 1, copHit: 1, crash: 1, explosion: 2, missionHeat: 3 };
-    // crimes in front of cops escalate faster; repeat offenses in a chase escalate slowly
-    const inc = this.stars === 0 ? add[crime] : crime === 'copHit' || crime === 'explosion' ? 1 : 0.5;
+    if (this.stars === 0) {
+      this.raise(Math.max(min[crime], add[crime]));
+      return;
+    }
+    // During a chase, fender-benders with traffic don't escalate at all, and
+    // serious crimes can add at most one star every 25 seconds. (Previously every
+    // bump added half a star, so a 3-star mission hit 5 stars in ~20 s.)
+    if (crime === 'crash' || crime === 'carjack') return;
+    if (this.escalateCooldown > 0) return;
+    const inc = crime === 'copHit' || crime === 'explosion' ? 1 : 0.5;
+    const before = this.displayStars;
     this.raise(Math.max(min[crime], this.stars + inc));
+    if (this.displayStars > before) this.escalateCooldown = 25;
   }
+
+  private escalateCooldown = 0;
 
   raise(level: number) {
     const prev = this.stars;
@@ -77,7 +89,8 @@ export class PoliceSystem {
   }
 
   fixedUpdate(dt: number, target: THREE.Vector3, targetVel: { x: number; z: number }, playerStopped: boolean, playerOnFoot: boolean) {
-    const want = this.displayStars === 0 ? 0 : Math.min(6, this.displayStars + (this.displayStars >= 3 ? 1 : 0));
+    this.escalateCooldown = Math.max(0, this.escalateCooldown - dt);
+    const want = Math.min(5, this.displayStars);
 
     // spawn units out of sight
     this.spawnCooldown -= dt;
@@ -92,7 +105,7 @@ export class PoliceSystem {
       if (u.vehicle.wrecked) continue;
       const p = u.vehicle.position;
       const d = Math.hypot(p.x - target.x, p.z - target.z);
-      if (d < 22 || (d < 75 && this.physics.lineOfSight(p.x, p.y + 1, p.z, target.x, target.y + 1, target.z))) {
+      if (d < 22 || (d < 60 && this.physics.lineOfSight(p.x, p.y + 1, p.z, target.x, target.y + 1, target.z))) {
         this.seen = true;
         u.lostT = 0;
       } else u.lostT += dt;

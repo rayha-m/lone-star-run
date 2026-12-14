@@ -31,7 +31,7 @@ export class Player {
       RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(x, y + CENTER_Y, z),
     );
     this.collider = physics.world.createCollider(
-      RAPIER.ColliderDesc.capsule(HALF_HEIGHT, RADIUS).setCollisionGroups(groups(Group.CHARACTER, Group.STATIC | Group.VEHICLE | Group.TRAFFIC)),
+      RAPIER.ColliderDesc.capsule(HALF_HEIGHT, RADIUS).setCollisionGroups(groups(Group.CHARACTER, Group.STATIC | Group.VEHICLE | Group.TRAFFIC | Group.PROP)),
       this.body,
     );
     physics.setOwner(this.collider, this);
@@ -80,7 +80,7 @@ export class Player {
     this.knockback.y = 0;
 
     const desired = { x: dx * dt, y: this.vy * dt, z: dz * dt };
-    this.controller.computeColliderMovement(this.collider, desired, RAPIER.QueryFilterFlags.EXCLUDE_SENSORS, groups(0xffff, Group.STATIC | Group.VEHICLE | Group.TRAFFIC));
+    this.controller.computeColliderMovement(this.collider, desired, RAPIER.QueryFilterFlags.EXCLUDE_SENSORS, groups(0xffff, Group.STATIC | Group.VEHICLE | Group.TRAFFIC | Group.PROP));
     const m = this.controller.computedMovement();
     const p = this.body.translation();
     this.body.setNextKinematicTranslation({ x: p.x + m.x, y: p.y + m.y, z: p.z + m.z });
@@ -123,7 +123,7 @@ export class Player {
     ];
     for (const [ox, oz] of candidates) {
       const pos = { x: p.x + ox, y: p.y + 0.6, z: p.z + oz };
-      const hit = this.physics.world.intersectionWithShape(pos, rot, shape, undefined, groups(0xffff, Group.STATIC | Group.VEHICLE | Group.TRAFFIC));
+      const hit = this.physics.world.intersectionWithShape(pos, rot, shape, undefined, groups(0xffff, Group.STATIC | Group.VEHICLE | Group.TRAFFIC | Group.PROP));
       if (!hit) {
         this.placeAt(pos.x, pos.y - CENTER_Y + 0.1, pos.z);
         this.facing = Math.atan2(-oz, ox);

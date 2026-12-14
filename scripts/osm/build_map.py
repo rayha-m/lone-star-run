@@ -130,6 +130,30 @@ def polygon_area(poly) -> float:
     return a / 2
 
 
+def point_in_poly(x: float, z: float, poly) -> bool:
+    inside = False
+    j = len(poly) - 1
+    for i in range(len(poly)):
+        xi, zi = poly[i]
+        xj, zj = poly[j]
+        if (zi > z) != (zj > z) and x < (xj - xi) * (z - zi) / (zj - zi) + xi:
+            inside = not inside
+        j = i
+    return inside
+
+
+def dist_to_poly(x: float, z: float, poly) -> float:
+    best = 1e18
+    for i in range(len(poly)):
+        ax, az = poly[i - 1]
+        bx, bz = poly[i]
+        dx, dz = bx - ax, bz - az
+        l2 = dx * dx + dz * dz or 1e-9
+        t = max(0.0, min(1.0, ((x - ax) * dx + (z - az) * dz) / l2))
+        best = min(best, math.hypot(x - (ax + t * dx), z - (az + t * dz)))
+    return best
+
+
 def assemble_rings(way_node_lists: list[list[int]]) -> list[list[int]]:
     """Join open ways of a multipolygon into closed rings."""
     rings, pending = [], [list(w) for w in way_node_lists if len(w) >= 2]
@@ -162,7 +186,13 @@ def build(osm: dict, bbox, name: str, seed: int = 7) -> dict:
     s, w, n, e = bbox
     proj = Projector((s + n) / 2, (w + e) / 2)
     nodes_ll = {el["id"]: (el["lat"], el["lon"]) for el in osm["elements"] if el["type"] == "node" and "lat" in el}
-    ways = {el["id"]: el for el in osm["elements"] if el["type"] == "way"}
+    # A way can appear twice in an Overpass response: once with tags ("out body")
+    # and again as a bare skeleton when it is a relation member ("out skel").
+    # Keep the copy that has tags, or e.g. the Capitol loses its name and height.
+    ways: dict[int, dict] = {}
+    for el in osm["elements"]:
+        if el["type"] == "way" and (el["id"] not in ways or "tags" in el):
+            ways[el["id"]] = el
     rels = [el for el in osm["elements"] if el["type"] == "relation"]
     P = {nid: proj(*ll) for nid, ll in nodes_ll.items()}
     minx, minz = proj(n, w)
@@ -264,7 +294,9 @@ def build(osm: dict, bbox, name: str, seed: int = 7) -> dict:
             area = abs(polygon_area(fp))
             if area < 25:
                 continue
-            if "capitol" in tags.get("name", "").lower() and area > 3000:
+            # the real Texas State Capitol gets the hand-built landmark model
+            # (many buildings have "Capitol" in their name, so match exactly)
+            if tags.get("name", "").strip().lower() == "texas state capitol":
                 cx = sum(p[0] for p in fp) / len(fp)
                 cz = sum(p[1] for p in fp) / len(fp)
                 capitol = (cx, cz)
@@ -311,6 +343,39 @@ def build(osm: dict, bbox, name: str, seed: int = 7) -> dict:
             if len(poly) >= 3:
                 areas.append({"kind": kind, "polygon": poly})
 
+    # Drop buildings that sit on a street (garages / skybridges built over a road,
+    # mapped as plain footprints): in a ground-level game they become walls.
+    grid: dict[tuple[int, int], list[tuple[float, float]]] = {}
+    for ed in out_edges:
+        a, b = out_nodes[ed["a"]], out_nodes[ed["b"]]
+        ln = math.hypot(b["x"] - a["x"], b["z"] - a["z"])
+        for k in range(int(ln // 3) + 1):
+            t = min(1.0, k * 3 / ln) if ln else 0
+            x, z = a["x"] + (b["x"] - a["x"]) * t, a["z"] + (b["z"] - a["z"]) * t
+            grid.setdefault((int(x // 20), int(z // 20)), []).append((x, z, ed["width"] / 2))
+    kept = []
+    for bd in buildings:
+        fp = bd["footprint"]
+        xs, zs = [p[0] for p in fp], [p[1] for p in fp]
+        hit = False
+        for gx in range(int((min(xs) - 12) // 20), int((max(xs) + 12) // 20) + 1):
+            for gz in range(int((min(zs) - 12) // 20), int((max(zs) + 12) // 20) + 1):
+                for x, z, hw in grid.get((gx, gz), ()):
+                    if not (min(xs) - hw <= x <= max(xs) + hw and min(zs) - hw <= z <= max(zs) + hw):
+                        continue
+                    # road centerline inside the footprint, or the footprint reaches into the lanes
+                    if point_in_poly(x, z, fp) or dist_to_poly(x, z, fp) < hw - 0.5:
+                        hit = True
+                        break
+                if hit:
+                    break
+            if hit:
+                break
+        if not hit:
+            kept.append(bd)
+    print(f"Dropped {len(buildings) - len(kept)} buildings that sit on streets", file=sys.stderr)
+    buildings = kept
+
     # clip big polygons to the map rectangle (keeps terrain generation cheap)
     def clip(poly):
         out = poly
@@ -351,6 +416,25 @@ def build(osm: dict, bbox, name: str, seed: int = 7) -> dict:
     if capitol:
         props.append({"type": "capitol", "x": capitol[0], "z": capitol[1], "rot": 0})
 
+    # a stunt park: three ramps in the biggest park that's near a road (for the Big Air mission)
+    parks = sorted((a for a in areas if a["kind"] == "park" and len(a["polygon"]) >= 3), key=lambda a: -abs(polygon_area(a["polygon"])))
+    for park in parks[:5]:
+        poly = park["polygon"]
+        cx = sum(p[0] for p in poly) / len(poly)
+        cz = sum(p[1] for p in poly) / len(poly)
+        if abs(polygon_area(poly)) < 6000 or not point_in_poly(cx, cz, poly):
+            continue
+        # not on the Capitol lawn, and not where buildings stand
+        if capitol and math.hypot(cx - capitol[0], cz - capitol[1]) < 220:
+            continue
+        if any(math.hypot(x - cx, z - cz) < 35 for b in buildings for x, z in b["footprint"]):
+            continue
+        for dx, dz, rot, sc in ((0, -22, -math.pi / 2, 1.0), (-20, 8, 0.0, 1.4), (20, 10, math.pi, 1.0)):
+            props.append({"type": "ramp", "x": round(cx + dx, 2), "z": round(cz + dz, 2), "rot": round(rot, 3), "scale": sc})
+        # trees on top of a ramp would snap off instantly; clear the area
+        props[:] = [p for p in props if not (p["type"] == "tree" and math.hypot(p["x"] - cx, p["z"] - cz) < 40)]
+        break
+
     # ---------------------------------------------------------------- spawns
     def sidewalk_near(lat, lon):
         tx, tz = proj(lat, lon)
@@ -382,6 +466,30 @@ def build(osm: dict, bbox, name: str, seed: int = 7) -> dict:
                      "garage": "Chop shop", "raceStart": "Street race", "sportsCar": "Hot wheels"}.items():
         pois[k]["label"] = label
 
+    # parked cars along the curb so there's always something to drive
+    colors = ["#c0392b", "#2e86de", "#f5f6fa", "#222831", "#e1b12c", "#16a085", "#8e44ad", "#7f8c8d"]
+    def park_on(ed, t, color):
+        a, b = out_nodes[ed["a"]], out_nodes[ed["b"]]
+        dx, dz = b["x"] - a["x"], b["z"] - a["z"]
+        ln = math.hypot(dx, dz) or 1
+        off = ed["width"] / 2 - 1.1
+        x, z = a["x"] + dx * t - dz / ln * off, a["z"] + dz * t + dx / ln * off
+        props.append({"type": "parkedCar", "x": round(x, 2), "z": round(z, 2), "rot": round(math.atan2(-dz, dx), 3), "color": color})
+    long_edges = [e for e in out_edges if e["kind"] != "bridge" and e["width"] >= 9 and
+                  math.hypot(out_nodes[e["b"]]["x"] - out_nodes[e["a"]]["x"], out_nodes[e["b"]]["z"] - out_nodes[e["a"]]["z"]) > 45]
+    for ed in rnd.sample(long_edges, min(40, len(long_edges))):
+        park_on(ed, rnd.uniform(0.3, 0.7), rnd.choice(colors))
+    player_spawn = sidewalk_near(30.2660, -97.7430)
+    px, pz = player_spawn["x"], player_spawn["z"]
+    def edge_dist(ed):
+        a, b = out_nodes[ed["a"]], out_nodes[ed["b"]]
+        dx, dz = b["x"] - a["x"], b["z"] - a["z"]
+        l2 = dx * dx + dz * dz or 1e-9
+        t = max(0.2, min(0.8, ((px - a["x"]) * dx + (pz - a["z"]) * dz) / l2))
+        return math.hypot(a["x"] + dx * t - px, a["z"] + dz * t - pz), t
+    best = min((e for e in out_edges if e["kind"] != "bridge"), key=lambda e: edge_dist(e)[0])
+    park_on(best, edge_dist(best)[1], "#e24b4a")
+
     return {
         "name": f"{name.title()} (OpenStreetMap)",
         "bounds": {"minX": minx - 120, "maxX": maxx + 120, "minZ": minz - 120, "maxZ": maxz + 120},
@@ -391,7 +499,7 @@ def build(osm: dict, bbox, name: str, seed: int = 7) -> dict:
         "areas": areas,
         "props": props,
         "spawns": {
-            "player": sidewalk_near(30.2660, -97.7430),
+            "player": player_spawn,
             "hospital": {**sidewalk_near(30.2745, -97.7350), "label": "Hospital"},
             "policeStation": {**sidewalk_near(30.2675, -97.7360), "label": "APD HQ"},
         },

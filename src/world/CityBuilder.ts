@@ -1,12 +1,25 @@
 import * as THREE from 'three';
 import type { CityData, Vec2 } from './CityData';
-import { distToPolygonEdge, pointInPolygon } from './CityData';
+import { distToPolygonEdge, distToSegment, pointInPolygon } from './CityData';
 import { Group, groups, RAPIER, type Physics } from '../physics/Physics';
 import { FACADE, flat, glow, makeFacadeTextures, Palette } from '../render/Materials';
 import { createCapitol, lampGeometries, rampGeometry, treeGeometries } from '../render/Models';
 import { rng } from '../core/math';
 
 export const WATER_LEVEL = -0.9;
+
+export interface Breakable {
+  kind: 'tree' | 'lamp';
+  x: number;
+  y: number;
+  z: number;
+  scale: number;
+  yaw: number;
+  index: number; // instance index in its InstancedMesh
+  color?: THREE.Color;
+  colliders: RAPIER.Collider[];
+  broken: boolean;
+}
 const STATIC_GROUPS = groups(Group.STATIC, 0xffff);
 
 /**
@@ -20,6 +33,10 @@ export class CityBuilder {
   private heights!: Float32Array;
   private hf = { minX: 0, minZ: 0, cell: 4, cols: 0, rows: 0 };
   private poolMat?: THREE.MeshBasicMaterial;
+  /** Breakable street furniture keyed by its sensor collider handle. */
+  readonly breakables = new Map<number, Breakable>();
+  private treeMeshes: THREE.InstancedMesh[] = [];
+  private lampMeshes: THREE.InstancedMesh[] = [];
 
   constructor(private city: CityData, private physics: Physics) {}
 
@@ -57,6 +74,13 @@ export class CityBuilder {
     const cols = Math.ceil((b.maxX - b.minX) / cell), rows = Math.ceil((b.maxZ - b.minZ) / cell);
     this.hf = { minX: b.minX, minZ: b.minZ, cell, cols, rows };
     const water = this.city.areas.filter((a) => a.kind === 'water');
+    const rb = { minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity };
+    for (const n of this.city.nodes) {
+      rb.minX = Math.min(rb.minX, n.x);
+      rb.maxX = Math.max(rb.maxX, n.x);
+      rb.minZ = Math.min(rb.minZ, n.z);
+      rb.maxZ = Math.max(rb.maxZ, n.z);
+    }
     const H = new Float32Array((cols + 1) * (rows + 1));
     const colors: number[] = [];
     const pos: number[] = [];
@@ -73,9 +97,10 @@ export class CityBuilder {
           if (pointInPolygon(x, z, w.polygon)) h = Math.min(h, -Math.min(4.5, 0.4 + d * 0.3));
           shore = Math.min(shore, d);
         }
-        // gentle hills rising near the map border (keeps the horizon from looking flat)
-        const inside = Math.min(x - b.minX, b.maxX - x, z - b.minZ, b.maxZ - z);
-        const edge = Math.max(0, 90 - inside);
+        // gentle hills beyond the road network (keeps the horizon from looking flat
+        // without ever raising ground under a street)
+        const outside = Math.max(rb.minX - x, x - rb.maxX, rb.minZ - z, z - rb.maxZ);
+        const edge = Math.max(0, outside - 15);
         if (h === 0 && edge > 0) h += Math.min(edge * 0.1, 9) * (0.6 + 0.4 * Math.sin(x * 0.03) * Math.cos(z * 0.025));
         H[j * (cols + 1) + i] = h;
         pos.push(x, h, z);
@@ -202,7 +227,10 @@ export class CityBuilder {
           quadStrip(white, cx - ux * 1.5, cz - uz * 1.5, cx + ux * 1.5, cz + uz * 1.5, -0.3, 0.3, 0.08);
         }
       }
-      if (e.kind === 'bridge') this.buildBridge(a, b, e.width, bridgeMat, railMat, pillarMat);
+      // Only bridges over water get a deck and railings. OSM also tags highway
+      // overpasses as bridges; at street level their railings would wall off
+      // the streets underneath, so those are drawn as plain road.
+      if (e.kind === 'bridge' && this.isWater((a.x + b.x) / 2, (a.z + b.z) / 2)) this.buildBridge(a, b, e.width, bridgeMat, railMat, pillarMat);
     }
     // intersections
     for (const [id, w] of maxW) {
@@ -255,13 +283,29 @@ export class CityBuilder {
         body,
       );
     col(len / 2, 0.4, W / 2, 0, -0.33, 0);
+    // Railings are built in 4 m pieces, and only where that piece is over water
+    // and at least 18 m from either end. Railings that ran the full length used to
+    // stick out into the intersections and wall off the cross street.
+    const PIECE = 4;
     for (const s of [-1, 1]) {
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(len, 1.0, 0.35), railMat);
-      rail.position.set(cx, 0.5, cz).add(new THREE.Vector3(0, 0, s * (W / 2 - 0.2)).applyQuaternion(q));
-      rail.quaternion.copy(q);
-      rail.castShadow = true;
-      this.group.add(rail);
-      col(len / 2, 0.6, 0.18, 0, 0.5, s * (W / 2 - 0.2));
+      for (let t = -len / 2 + 18; t + PIECE <= len / 2 - 18 + 0.01; t += PIECE) {
+        const local = new THREE.Vector3(t + PIECE / 2, 0, s * (W / 2 - 0.2)).applyQuaternion(q);
+        const rx = cx + local.x, rz = cz + local.z;
+        if (!this.isWater(rx, rz)) continue;
+        // never put a railing across another road that passes under/near the bridge
+        const crosses = this.city.edges.some((e) => {
+          const ea = this.city.nodes[e.a], eb = this.city.nodes[e.b];
+          if ((ea === a || ea === b) && (eb === a || eb === b)) return false;
+          return distToSegment(rx, rz, ea.x, ea.z, eb.x, eb.z) < e.width / 2 + 1;
+        });
+        if (crosses) continue;
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(PIECE + 0.02, 1.0, 0.35), railMat);
+        rail.position.set(cx + local.x, 0.5, cz + local.z);
+        rail.quaternion.copy(q);
+        rail.castShadow = true;
+        this.group.add(rail);
+        col(PIECE / 2, 0.6, 0.18, t + PIECE / 2, 0.5, s * (W / 2 - 0.2));
+      }
     }
     for (let t = -len / 2 + 20; t < len / 2 - 10; t += 25) {
       const p = new THREE.Mesh(new THREE.BoxGeometry(2.2, 6, W - 2), pillarMat);
@@ -323,10 +367,27 @@ export class CityBuilder {
           extra.push(g);
         }
       }
-      // physics: convex hull of the footprint prism
-      const pts: number[] = [];
-      for (const [x, z] of fp) pts.push(x, base, z, x, top, z);
-      const desc = RAPIER.ColliderDesc.convexHull(new Float32Array(pts));
+      // physics: convex footprints use a convex hull (fast); concave ones (L/U-shaped,
+      // common in real OSM data) use an exact triangle mesh so the hull doesn't
+      // bulge out over the street.
+      let desc: RAPIER.ColliderDesc | null;
+      if (isConvex(fp)) {
+        const pts: number[] = [];
+        for (const [x, z] of fp) pts.push(x, base, z, x, top, z);
+        desc = RAPIER.ColliderDesc.convexHull(new Float32Array(pts));
+      } else {
+        const n = fp.length;
+        const verts: number[] = [];
+        for (const [x, z] of fp) verts.push(x, base, z);
+        for (const [x, z] of fp) verts.push(x, top, z);
+        const idx: number[] = [];
+        for (let i = 0; i < n; i++) {
+          const j = (i + 1) % n;
+          idx.push(i, j, n + j, i, n + j, n + i);
+        }
+        for (const t of tris) idx.push(n + t[0], n + t[1], n + t[2], t[0], t[2], t[1]);
+        desc = RAPIER.ColliderDesc.trimesh(new Float32Array(verts), new Uint32Array(idx));
+      }
       if (desc) this.physics.setOwner(this.physics.world.createCollider(desc.setCollisionGroups(STATIC_GROUPS)), 'building');
     }
     const wg = new THREE.BufferGeometry();
@@ -365,12 +426,14 @@ export class CityBuilder {
       m.compose(p.set(t.x, y, t.z), q, s.set(sc, sc, sc));
       trunk.setMatrixAt(i, m);
       crown.setMatrixAt(i, m);
-      crown.setColorAt(i, new THREE.Color(r.pick(Palette.leaves)));
-      this.staticCylinder(t.x, y + 1.2, t.z, 0.25 * sc, 1.2);
+      const color = new THREE.Color(r.pick(Palette.leaves));
+      crown.setColorAt(i, color);
+      this.addBreakable({ kind: 'tree', x: t.x, y, z: t.z, scale: sc, yaw: 0, index: i, color }, 0.25 * sc, 1.2);
     });
     trunk.castShadow = crown.castShadow = true;
     crown.receiveShadow = true;
     this.group.add(trunk, crown);
+    this.treeMeshes = [trunk, crown];
 
     const lg = lampGeometries();
     const poleMat = flat('#3b3f45');
@@ -381,10 +444,11 @@ export class CityBuilder {
       q.setFromAxisAngle(up, l.rot ?? 0);
       m.compose(p.set(l.x, 0, l.z), q, s.set(1, 1, 1));
       for (const im of meshes) im.setMatrixAt(i, m);
-      this.staticCylinder(l.x, 3, l.z, 0.15, 3);
+      this.addBreakable({ kind: 'lamp', x: l.x, y: 0, z: l.z, scale: 1, yaw: l.rot ?? 0, index: i }, 0.15, 3);
     });
     meshes[0].castShadow = true;
     this.group.add(...meshes);
+    this.lampMeshes = meshes;
 
     // fake light pools under each lamp (additive decals, fade in at night)
     const poolGeo = new THREE.PlaneGeometry(13, 13);
@@ -400,6 +464,7 @@ export class CityBuilder {
     });
     pools.renderOrder = 2;
     this.group.add(pools);
+    this.lampMeshes.push(pools);
 
     for (const pr of props) {
       if (pr.type === 'ramp') {
@@ -433,10 +498,34 @@ export class CityBuilder {
     }
   }
 
-  private staticCylinder(x: number, y: number, z: number, radius: number, halfH: number) {
-    this.physics.world.createCollider(
-      RAPIER.ColliderDesc.cylinder(halfH, radius).setTranslation(x, y, z).setCollisionGroups(STATIC_GROUPS),
+  /**
+   * Trees and lamps get two colliders: a solid one that only blocks people on foot,
+   * and a sensor that cars overlap. Cars snap breakables off instead of hitting a
+   * wall (see Game.updateBreakables).
+   */
+  private addBreakable(p: Omit<Breakable, 'colliders' | 'broken'>, radius: number, halfH: number) {
+    const solid = this.physics.world.createCollider(
+      RAPIER.ColliderDesc.cylinder(halfH, radius).setTranslation(p.x, p.y + halfH, p.z).setCollisionGroups(groups(Group.PROP, Group.CHARACTER)),
     );
+    const sensor = this.physics.world.createCollider(
+      RAPIER.ColliderDesc.cylinder(halfH, radius + 0.15).setTranslation(p.x, p.y + halfH, p.z).setSensor(true)
+        .setCollisionGroups(groups(Group.PROP, Group.VEHICLE)),
+    );
+    const b: Breakable = { ...p, colliders: [solid, sensor], broken: false };
+    this.breakables.set(sensor.handle, b);
+  }
+
+  /** Remove a tree/lamp from the world; returns false if it was already gone. */
+  breakProp(b: Breakable) {
+    if (b.broken) return false;
+    b.broken = true;
+    for (const c of b.colliders) this.physics.world.removeCollider(c, false);
+    const zero = new THREE.Matrix4().makeScale(0, 0, 0);
+    for (const im of b.kind === 'tree' ? this.treeMeshes : this.lampMeshes) {
+      im.setMatrixAt(b.index, zero);
+      im.instanceMatrix.needsUpdate = true;
+    }
+    return true;
   }
 
   /** Night factor 0..1 → glow on windows and lamps. */
@@ -520,4 +609,18 @@ function radialTexture() {
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
   return t;
+}
+
+/** True if the polygon has no reflex corners. */
+function isConvex(poly: Vec2[]) {
+  let sign = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const [x0, z0] = poly[i], [x1, z1] = poly[(i + 1) % poly.length], [x2, z2] = poly[(i + 2) % poly.length];
+    const cross = (x1 - x0) * (z2 - z1) - (z1 - z0) * (x2 - x1);
+    if (Math.abs(cross) < 1e-6) continue;
+    const s = Math.sign(cross);
+    if (sign === 0) sign = s;
+    else if (s !== sign) return false;
+  }
+  return true;
 }

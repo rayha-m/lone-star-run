@@ -43,6 +43,9 @@ async function main() {
   // Automated tests drive frames manually.
   if (new URLSearchParams(location.search).has('test')) {
     title.classList.remove('show');
+    // expose the AI driver so automated playtests can drive the player's car
+    const { AIDriver } = await import('./ai/AIDriver');
+    (window as unknown as { __AIDriver: unknown }).__AIDriver = AIDriver;
     game.frame(1 / 60);
     return;
   }

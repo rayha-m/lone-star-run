@@ -16,6 +16,8 @@ import { PedestrianSystem, type Hazard } from '../ai/Pedestrians';
 import { PoliceSystem } from '../ai/Police';
 import { MissionManager, type MissionContext } from '../systems/Missions';
 import { HUD, type Blip } from '../ui/HUD';
+import { Breakables } from '../systems/Breakables';
+import { Places, type PlayerStats } from '../systems/Places';
 
 const DAY_SECONDS = 12 * 60; // one in-game day = 12 real minutes
 const MPH = 2.23694;
@@ -37,6 +39,13 @@ export class Game {
   readonly peds: PedestrianSystem;
   readonly police: PoliceSystem;
   readonly effects: Effects;
+  readonly breakables: Breakables;
+  readonly places: Places;
+  stats: PlayerStats = { fitness: 0, strength: 0, stamina: 1, drunk: 0 };
+  private promptOverride = '';
+  private routeT = 0;
+  private route: [number, number][] | null = null;
+  private routeColor = '#b06cff';
   readonly missions: MissionManager;
   readonly hud: HUD;
   vehicles: Vehicle[] = [];
@@ -51,6 +60,7 @@ export class Game {
   private smokeT = 0;
   private hitCooldown = 0;
   private cleanupT = 3;
+  private saveT = 15;
   private everDriven = new WeakSet<Vehicle>();
   private lastFrame = performance.now();
   running = false;
@@ -65,6 +75,7 @@ export class Game {
     this.renderer.scene.add(this.builder.build());
     this.rig = new CameraRig(this.renderer.camera, physics);
     this.effects = new Effects(this.renderer.scene);
+    this.breakables = new Breakables(physics, this.renderer.scene, this.builder, this.effects);
 
     const s = city.spawns.player;
     this.player = new Player(physics, this.renderer.scene, s.x, 0.1, s.z, s.rot);
@@ -86,12 +97,73 @@ export class Game {
     this.headlight = new THREE.SpotLight('#fff3d6', 0, 70, 0.55, 0.5, 1.2);
     this.renderer.scene.add(this.headlight, this.headlight.target);
 
+    // load save (cash, gym stats, owned houses, stored car, time of day)
+    let saved: { cash?: number; stats?: Partial<PlayerStats>; places?: ConstructorParameters<typeof Places>[1]; time?: number } = {};
     try {
-      const c = Number(localStorage.getItem('lsr.cash'));
-      if (c > 0) this.cash = c;
+      saved = JSON.parse(localStorage.getItem('lsr.save') ?? '{}') ?? {};
+      const legacy = Number(localStorage.getItem('lsr.cash'));
+      if (!saved.cash && legacy > 0) saved.cash = legacy;
     } catch {
-      /* ignore */
+      /* storage unavailable */
     }
+    if (typeof saved.cash === 'number') this.cash = saved.cash;
+    if (saved.stats) Object.assign(this.stats, saved.stats, { drunk: 0, stamina: 1 });
+    if (typeof saved.time === 'number') this.timeOfDay = saved.time;
+    this.places = new Places(this.placesHost(), saved.places);
+  }
+
+  save() {
+    try {
+      localStorage.setItem('lsr.save', JSON.stringify({ cash: this.cash, stats: this.stats, places: this.places.saveData, time: this.timeOfDay }));
+    } catch {
+      /* storage unavailable */
+    }
+  }
+
+  private fade(seconds: number) {
+    const el = document.getElementById('fade');
+    el?.classList.add('show', 'quick');
+    setTimeout(() => this.respawnT <= 0 && el?.classList.remove('show', 'quick'), seconds * 1000);
+  }
+
+  private placesHost() {
+    const g = this;
+    return {
+      scene: this.renderer.scene,
+      physics: this.physics,
+      graph: this.graph,
+      city: this.city,
+      player: this.player,
+      input: this.input,
+      stats: this.stats,
+      getCash: () => g.cash,
+      addCash: (n: number) => {
+        g.cash = Math.max(0, g.cash + n);
+      },
+      banner: (t: string, s?: string, c?: string) => g.hud.banner(t, s, c),
+      raiseWanted: (l: number) => g.police.raise(l),
+      stars: () => g.police.displayStars,
+      copsCanSee: () => g.police.displayStars > 0 && g.police.seen,
+      clearWanted: () => g.police.clear(),
+      getTime: () => g.timeOfDay,
+      setTime: (t: number) => (g.timeOfDay = t),
+      save: () => g.save(),
+      fade: (s: number) => g.fade(s),
+      spawnCar: (style: CarStyle, x: number, z: number, yaw: number) => {
+        const v = new Vehicle(g.physics, g.renderer.scene, style, x, 1.0, z, yaw);
+        g.vehicles.push(v);
+        return v;
+      },
+      removeVehicle: (v: Vehicle) => {
+        v.dispose();
+        g.vehicles = g.vehicles.filter((x) => x !== v);
+      },
+    };
+  }
+
+  /** Where the outside world is centered: the player, or the door they went through. */
+  private get worldFocus() {
+    return this.places.focus ?? this.player.position;
   }
 
   // ---------------------------------------------------------------------------
@@ -115,7 +187,11 @@ export class Game {
     const inp = this.input;
     this.rig.look(inp.mouseDX, inp.mouseDY);
 
-    if (this.respawnT <= 0) this.handleActions();
+    // interiors / pit stops / garages first: they may use the F key
+    const pr = this.respawnT <= 0 ? this.places.update(dt, this.player.vehicle) : { prompt: '', consumedF: false };
+    this.promptOverride = pr.prompt;
+    if (this.respawnT <= 0) this.handleActions(pr.consumedF);
+    if (inp.wasPressed('Tab') || inp.wasPressed('KeyM')) this.toggleMissionList();
     if (inp.isDown('KeyT')) this.timeOfDay = (this.timeOfDay + dt / 20) % 1;
 
     this.acc += dt;
@@ -141,10 +217,26 @@ export class Game {
   }
 
   // ---------------------------------------------------------------------------
-  private handleActions() {
+  private toggleMissionList(force?: boolean) {
+    const open = force ?? !this.hud.listOpen;
+    const p = this.worldFocus;
+    const rows = this.missions.missions.map((m) => ({
+      id: m.id, title: m.title, blurb: m.blurb, pay: m.pay, color: m.color,
+      dist: Math.hypot(m.start.x - p.x, m.start.z - p.z), done: this.missions.completed.has(m.id), tracked: this.missions.tracked === m.id,
+    })).sort((a, b) => Number(a.done) - Number(b.done) || a.dist - b.dist);
+    if (open && document.pointerLockElement) document.exitPointerLock();
+    this.hud.showMissionList(open, rows, (id) => {
+      this.missions.tracked = this.missions.tracked === id ? null : id;
+      this.routeT = 0;
+      this.toggleMissionList(true);
+    });
+  }
+
+  private handleActions(skipF = false) {
     const inp = this.input;
     const pl = this.player;
-    if (inp.wasPressed('KeyF') || inp.wasPressed('Enter')) {
+    if (this.places.inside) return;
+    if (!skipF && (inp.wasPressed('KeyF') || inp.wasPressed('Enter'))) {
       if (pl.vehicle) {
         if (Math.abs(pl.vehicle.speed) < 12) pl.exitVehicle();
       } else {
@@ -220,7 +312,9 @@ export class Game {
 
     if (pl.vehicle) {
       const throttle = frozen ? 0 : inp.axis(['KeyS', 'ArrowDown'], ['KeyW', 'ArrowUp']);
-      const steer = frozen ? 0 : inp.axis(['KeyD', 'ArrowRight'], ['KeyA', 'ArrowLeft']);
+      // drunk driving: the wheel drifts
+      const wobble = this.stats.drunk * Math.sin(performance.now() / 700) * 0.45;
+      const steer = frozen ? 0 : clamp(inp.axis(['KeyD', 'ArrowRight'], ['KeyA', 'ArrowLeft']) + wobble, -1, 1);
       pl.vehicle.controls = { throttle, steer, handbrake: inp.isDown('Space') || frozen };
     } else {
       const fwd = frozen ? 0 : inp.axis(['KeyS', 'ArrowDown'], ['KeyW', 'ArrowUp']);
@@ -229,12 +323,18 @@ export class Game {
       const fx = Math.cos(y), fz = -Math.sin(y);
       const move = new THREE.Vector2(fx * fwd + -fz * right, fz * fwd + fx * right);
       if (move.lengthSq() > 1) move.normalize();
-      pl.fixedUpdate(dt, move, inp.isDown('ShiftLeft') || inp.isDown('ShiftRight'), inp.isDown('Space') && !frozen);
+      if (this.stats.drunk > 0.05 && move.lengthSq() > 0.01) move.rotateAround(new THREE.Vector2(), Math.sin(performance.now() / 500) * 0.5 * this.stats.drunk);
+      // stamina: sprinting drains it (slower with gym fitness), walking/standing refills it
+      const wantSprint = inp.isDown('ShiftLeft') || inp.isDown('ShiftRight');
+      const sprinting = wantSprint && move.lengthSq() > 0.01 && this.stats.stamina > 0.02;
+      if (sprinting) this.stats.stamina = Math.max(0, this.stats.stamina - dt * (0.2 - this.stats.fitness * 0.14));
+      else this.stats.stamina = Math.min(1, this.stats.stamina + dt * (0.12 + this.stats.fitness * 0.1));
+      pl.fixedUpdate(dt, move, sprinting, inp.isDown('Space') && !frozen);
     }
 
     for (const v of this.allVehicles) v.fixedUpdate(dt);
 
-    const ppos = pl.position;
+    const ppos = this.worldFocus;
     const obstacles: { x: number; z: number; yaw: number | null }[] = this.allVehicles.map((v) => ({ x: v.position.x, z: v.position.z, yaw: Math.abs(v.speed) > 2 ? v.yaw : null }));
     if (!pl.vehicle) obstacles.push({ x: ppos.x, z: ppos.z, yaw: null });
     for (const p of this.peds.peds) if (p.state !== 'down') obstacles.push({ x: p.pos.x, z: p.pos.z, yaw: null });
@@ -258,11 +358,13 @@ export class Game {
 
     const tv = pl.vehicle ? pl.vehicle.body.linvel() : { x: 0, z: 0 };
     const stopped = !pl.vehicle || Math.abs(pl.vehicle.speed) < 2.5;
-    if (this.respawnT <= 0) this.police.fixedUpdate(dt, ppos, { x: tv.x, z: tv.z }, stopped, !pl.vehicle);
+    if (this.respawnT <= 0 && !this.places.inside) this.police.fixedUpdate(dt, ppos, { x: tv.x, z: tv.z }, stopped, !pl.vehicle);
 
     this.physics.step();
     pl.followVehicle();
     this.handleContacts();
+    const propHit = this.breakables.fixedUpdate(dt, this.allVehicles, pl.vehicle);
+    if (propHit > 0) this.rig.addShake(Math.min(0.5, propHit / 25));
     this.checkPlayerHits(dt);
   }
 
@@ -274,7 +376,9 @@ export class Game {
         if (!(self instanceof Vehicle)) continue;
         // calibrated: ~60 kN per m/s of impact speed; < ~3 m/s does nothing
         const dmg = clamp((c.force - 150000) / 32000, 0, 50);
-        if (dmg > 0) self.damage(self.driver === 'ai' ? dmg * 0.4 : dmg);
+        // AI cars are tougher so chases/races last; cop rams hurt the player less than walls do
+        const copRam = other instanceof Vehicle && this.police.isPolice(other);
+        if (dmg > 0) self.damage(self.driver === 'ai' && !self.tags.has('fragile') ? dmg * 0.4 : copRam ? dmg * 0.45 : dmg);
         if (self === pv) {
           if (dmg > 1) {
             this.rig.addShake(Math.min(0.8, dmg / 20));
@@ -312,7 +416,7 @@ export class Game {
       const dx = p.x - x, dz = p.z - z;
       if (Math.abs(dx * fx + dz * fz) < d.hx + 0.5 && Math.abs(-dx * fz + dz * fx) < d.hz + 0.5 && Math.abs(p.y + 0.9 - 1) < 2.5) {
         pl.hit(vx / sp, vz / sp, sp * 0.7);
-        pl.health -= sp * 2.2;
+        pl.health -= sp * 2.2 * (1 - this.stats.strength * 0.4); // gym strength = tougher
         this.hitCooldown = 1;
         this.rig.addShake(0.6);
         return true;
@@ -333,6 +437,18 @@ export class Game {
   // ---------------------------------------------------------------------------
   private updateWorld(dt: number) {
     this.timeOfDay = (this.timeOfDay + dt / DAY_SECONDS) % 1;
+    // drinks wear off over ~2 minutes; gym strength shows in the player's build
+    this.stats.drunk = Math.max(0, this.stats.drunk - dt / 120);
+    this.rig.drunk = this.stats.drunk;
+    const bulk = 1 + this.stats.strength * 0.45;
+    this.player.model.torso.scale.set(1 + this.stats.strength * 0.25, 1, bulk);
+    for (const a of [this.player.model.armL, this.player.model.armR]) a.scale.set(bulk, 1, bulk);
+    this.places.syncLights();
+    this.saveT -= dt;
+    if (this.saveT <= 0) {
+      this.saveT = 15;
+      this.save();
+    }
     this.renderer.setTimeOfDay(this.timeOfDay);
     this.builder.setNight(this.renderer.night);
     const lights = this.renderer.night > 0.45;
@@ -483,6 +599,7 @@ export class Game {
     this.player.sync();
     this.traffic.sync();
     this.peds.sync(this.renderer.camera.position);
+    this.breakables.sync();
     const pv = this.player.vehicle;
     if (pv && this.renderer.night > 0.45) {
       const p = pv.position, f = pv.forward;
@@ -511,6 +628,7 @@ export class Game {
         const moving = this.input.axis(['KeyS'], ['KeyW']) !== 0;
         if (moving) this.rig.yaw += wrapAngle(this.player.facing - this.rig.yaw) * dt * 0.8;
       }
+      this.rig.indoor = !!this.places.inside;
       this.rig.update(dt, p, 'foot', { mouseIdle: this.input.mouseIdle });
     }
     this.renderer.follow(pv ? new THREE.Vector3(pv.position.x, 0, pv.position.z) : this.player.position);
@@ -532,12 +650,42 @@ export class Game {
       if (pv.upright < 0.5) prompt = 'R — flip car';
       else if (pv.health <= 0 && !pv.wrecked) prompt = 'Engine on fire — F to bail out!';
     }
+    if (this.promptOverride) prompt = this.promptOverride;
+    else if (this.places.inside) prompt = '';
     const m = this.missions.active;
+    const focus = this.worldFocus;
     const blips: Blip[] = [];
-    for (const s of this.missions.startMarkers) blips.push({ x: s.x, z: s.z, color: s.color, shape: 'square', size: s.done ? 4 : 6 });
-    if (m?.waypoint) blips.push({ x: m.waypoint.x, z: m.waypoint.z, color: m.waypoint.color ?? '#ffd34d', size: 7 });
+    for (const b of this.places.blips) blips.push({ x: b.x, z: b.z, color: b.color, shape: 'square', size: 5, letter: b.letter });
+    for (const s of this.missions.startMarkers) blips.push({ x: s.x, z: s.z, color: s.color, size: s.done ? 5 : 7.5, letter: s.done ? '✓' : '!' });
+    for (const t of m?.targets ?? []) blips.push({ x: t.x, z: t.z, color: t.color, size: 5 });
+    if (m?.waypoint) blips.push({ x: m.waypoint.x, z: m.waypoint.z, color: m.waypoint.color ?? '#ffd34d', size: 8 });
     const flash = Math.floor(performance.now() / 250) % 2 === 0;
     for (const u of this.police.units) blips.push({ x: u.vehicle.position.x, z: u.vehicle.position.z, color: flash ? '#ff3b3b' : '#3b7bff', size: 4.5 });
+
+    // navigation target: active mission waypoint, or the tracked/nearest mission marker
+    let nav: { x: number; z: number; label: string; color: string; route: boolean } | null = null;
+    if (m?.waypoint) nav = { x: m.waypoint.x, z: m.waypoint.z, label: m.title, color: m.waypoint.color ?? m.color, route: m.waypoint.route ?? false };
+    else if (!m) {
+      const n = this.missions.nearestStart(focus);
+      if (n) nav = { x: n.m.start.x, z: n.m.start.z, label: `${this.missions.tracked ? 'GPS' : 'Next mission'}: ${n.m.title}`, color: n.m.color, route: !!this.missions.tracked };
+    }
+    // GPS route along the road graph (refreshed twice a second)
+    this.routeT -= dt;
+    if (this.routeT <= 0) {
+      this.routeT = 0.5;
+      if (nav?.route && !this.places.inside) {
+        const path = this.graph.findPath(this.graph.nearestNode(focus.x, focus.z).id, this.graph.nearestNode(nav.x, nav.z).id).map((id) => {
+          const n = this.graph.node(id);
+          return [n.x, n.z] as [number, number];
+        });
+        this.route = [[focus.x, focus.z], ...path, [nav.x, nav.z]];
+        this.routeColor = nav.color;
+      } else this.route = null;
+    }
+    const status: string[] = [];
+    if (pv?.sputtering || (pv && pv.health < 35 && pv.health > 0)) status.push('Engine damaged: get it fixed at a Pit Stop (P)');
+    if (this.stats.drunk > 0.3) status.push('You’re drunk');
+    if (this.places.inside) status.push(`Inside ${this.places.inside.name}`);
     const hours = (this.timeOfDay * 24) % 24;
     const hh = Math.floor(hours), mm = Math.floor((hours - hh) * 60);
     const clock = `${((hh + 11) % 12) + 1}:${String(mm).padStart(2, '0')} ${hh < 12 ? 'AM' : 'PM'}`;
@@ -552,14 +700,22 @@ export class Game {
       prompt,
       objective: m?.objective ?? '',
       timer: m?.timer ?? null,
-      street: this.streetName(p.x, p.z),
+      street: this.places.inside ? this.places.inside.name : this.streetName(p.x, p.z),
       clock,
       bust: this.police.bust,
-      playerX: p.x,
-      playerZ: p.z,
+      playerX: focus.x,
+      playerZ: focus.z,
       heading: this.rig.yaw,
       blips,
       fps: this.fpsSmooth,
+      missionTitle: m?.title ?? '',
+      missionColor: m?.color ?? '#ffd34d',
+      info: m?.info ?? '',
+      nav: nav && !this.places.inside ? { angle: yawFromDir(nav.x - p.x, nav.z - p.z), dist: Math.hypot(nav.x - p.x, nav.z - p.z), label: nav.label, color: nav.color } : null,
+      route: this.route,
+      routeColor: this.routeColor,
+      stamina: this.stats.stamina,
+      status: status.join(' · '),
     });
   }
 
@@ -581,6 +737,10 @@ export class Game {
       city: this.city,
       graph: this.graph,
       physics: this.physics,
+      scene: this.renderer.scene,
+      ejectPlayer: () => {
+        if (this.player.vehicle) this.player.exitVehicle();
+      },
       playerPos: () => this.player.position,
       playerVehicle: () => this.player.vehicle,
       spawnVehicle: (style, x, z, yaw) => {
@@ -599,11 +759,7 @@ export class Game {
       raiseWanted: (l) => this.police.raise(l),
       addCash: (n) => {
         this.cash += n;
-        try {
-          localStorage.setItem('lsr.cash', String(this.cash));
-        } catch {
-          /* ignore */
-        }
+        this.save();
       },
       banner: (t, s, c) => this.hud.banner(t, s, c),
     };

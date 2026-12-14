@@ -52,6 +52,10 @@ export class Vehicle {
   /** Tags used by gameplay (e.g. 'mission-target'). */
   tags = new Set<string>();
   private steerSmoothed = 0;
+  private sputterT = 0;
+  /** True while a badly damaged engine is cutting out (HUD shows it). */
+  sputtering = false;
+  private pullDir = Math.random() < 0.5 ? -1 : 1;
   private sirenT = 0;
   private headlightOn = false;
 
@@ -131,6 +135,12 @@ export class Vehicle {
     return [Math.cos(y), -Math.sin(y)];
   }
 
+  /** No wheel touching the ground. */
+  get airborne() {
+    for (let i = 0; i < 4; i++) if (this.controller.wheelIsInContact(i)) return false;
+    return true;
+  }
+
   get upright() {
     const q = this.body.rotation();
     // local +Y in world: y component
@@ -144,10 +154,22 @@ export class Vehicle {
     const absSpeed = Math.abs(speed);
     const dead = this.health <= 0 || this.wrecked;
     let engine = 0, brake = 0;
+    // Damage hurts performance: power and top speed fall with health, and a badly
+    // damaged engine sputters (random power cuts) and the car pulls to one side.
+    const hp = clamp(this.health / 100, 0, 1);
+    const power = 0.4 + 0.6 * hp;
+    const top = t.topSpeed * (0.5 + 0.5 * hp);
+    if (hp < 0.35) {
+      this.sputterT -= dt;
+      if (this.sputterT <= 0) {
+        this.sputtering = Math.random() < 0.35 * (1 - hp / 0.35) + 0.1;
+        this.sputterT = 0.15 + Math.random() * 0.5;
+      }
+    } else this.sputtering = false;
     if (!dead) {
       if (c.throttle > 0) {
         if (speed < -1) brake = 40 * c.throttle;
-        else engine = t.engine * c.throttle * clamp(1 - speed / t.topSpeed, 0, 1);
+        else engine = (this.sputtering ? 0.15 : 1) * power * t.engine * c.throttle * clamp(1 - speed / top, 0, 1);
       } else if (c.throttle < 0) {
         if (speed > 1) brake = 40 * -c.throttle;
         else engine = t.engine * 0.6 * c.throttle * clamp(1 + speed / 14, 0, 1);
@@ -158,7 +180,8 @@ export class Vehicle {
     if (c.handbrake) brake = Math.max(brake, this.driver ? 25 : 60);
 
     // steering softens with speed
-    const steerTarget = c.steer * t.maxSteer * (1 / (1 + absSpeed * 0.045));
+    const pull = hp < 0.6 && this.driver ? (0.6 - hp) * 0.25 * this.pullDir : 0; // bent alignment
+    const steerTarget = clamp(c.steer + pull, -1, 1) * t.maxSteer * (1 / (1 + absSpeed * 0.045));
     this.steerSmoothed += (steerTarget - this.steerSmoothed) * Math.min(1, dt * 10);
 
     for (let i = 0; i < 4; i++) {

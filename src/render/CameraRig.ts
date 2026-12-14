@@ -14,6 +14,11 @@ export class CameraRig {
   private target = new THREE.Vector3();
   private shake = 0;
   private fov = 65;
+  /** 0..1, sways the camera (bar drinks). */
+  drunk = 0;
+  /** Inside a building: pull the camera in close. */
+  indoor = false;
+  private swayT = 0;
 
   constructor(private camera: THREE.PerspectiveCamera, private physics: Physics) {}
 
@@ -47,6 +52,10 @@ export class CameraRig {
         this.pitch += (0.22 - this.pitch) * damp(1.5, dt);
       }
     }
+    if (this.indoor) {
+      targetDist = 3.6;
+      height = 1.45;
+    }
     this.dist += (targetDist - this.dist) * damp(4, dt);
     this.fov += (targetFov - this.fov) * damp(3, dt);
     this.camera.fov = this.fov;
@@ -68,7 +77,14 @@ export class CameraRig {
       pos.y += (Math.random() - 0.5) * this.shake * 0.6;
       this.shake *= Math.exp(-dt * 6);
     }
+    this.swayT += dt;
+    if (this.drunk > 0.01) {
+      const k = this.drunk;
+      pos.x += Math.sin(this.swayT * 0.9) * 0.5 * k;
+      pos.y += Math.sin(this.swayT * 1.3) * 0.25 * k;
+    }
     this.camera.position.copy(pos);
     this.camera.lookAt(this.target);
+    if (this.drunk > 0.01) this.camera.rotateZ(Math.sin(this.swayT * 0.7) * 0.12 * this.drunk);
   }
 }

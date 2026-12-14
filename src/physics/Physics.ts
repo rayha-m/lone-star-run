@@ -8,6 +8,8 @@ export const Group = {
   VEHICLE: 1 << 1,
   CHARACTER: 1 << 2,
   TRAFFIC: 1 << 3,
+  PROP: 1 << 4, // breakable trees / lamps
+  DEBRIS: 1 << 5, // knocked-over props
 } as const;
 
 export function groups(member: number, filter: number) {
@@ -74,6 +76,15 @@ export class Physics {
     const ray = new RAPIER.Ray({ x, y, z }, { x: 0, y: -1, z: 0 });
     const hit = this.world.castRay(ray, maxDist, true, undefined, filterGroups);
     return hit ? y - hit.timeOfImpact : null;
+  }
+
+  /** Horizontal ray against static geometry (debug/AI helper). */
+  castLevel(x: number, y: number, z: number, dx: number, dz: number, len: number) {
+    const ray = new RAPIER.Ray({ x, y, z }, { x: dx, y: 0, z: dz });
+    const hit = this.world.castRay(ray, len, true, undefined, groups(0xffff, Group.STATIC));
+    if (!hit) return null;
+    const o = this.ownerOf(hit.collider.handle);
+    return { t: hit.timeOfImpact, owner: typeof o === 'string' ? o : (hit.collider.shape.type as unknown as string) };
   }
 
   /** True if nothing static blocks the segment between two points. */

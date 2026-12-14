@@ -57,3 +57,31 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: #0d1117; f
 .help { position: fixed; top: 16px; left: 50%; transform: translateX(-50%); background: #000b; padding: 10px 16px; border-radius: 6px; font-size: 13px; line-height: 1.6; display: none; text-align: center; }
 .help.show { display: block; }
 .osm-credit { position: fixed; right: 8px; bottom: 4px; font-size: 11px; opacity: .65; pointer-events: none; text-shadow: 0 1px 2px #000; }
+
+/* objective panel, nav arrow, status, stamina, mission list, pool */
+.objpanel { position: absolute; left: 22px; top: 18px; max-width: min(440px, 46vw); background: #000b; border-left: 5px solid #ffd34d; border-radius: 0 8px 8px 0; padding: 10px 16px 12px; display: none; }
+.obj-title { font-size: 13px; font-weight: 800; letter-spacing: 1px; text-transform: uppercase; }
+.obj-text { font-size: 20px; font-weight: 700; line-height: 1.25; margin-top: 3px; }
+.obj-info { font-size: 14px; opacity: .85; margin-top: 4px; }
+.nav { position: absolute; left: 50%; top: 66px; transform: translateX(-50%); display: none; flex-direction: column; align-items: center; gap: 2px; text-shadow: 0 2px 4px #000; }
+.nav-arrow { font-size: 34px; line-height: 1; transition: transform .1s linear; }
+.nav-text { font-size: 14px; font-weight: 700; background: #0008; padding: 2px 10px; border-radius: 10px; }
+.status { position: absolute; left: 22px; bottom: 300px; font-size: 13px; background: #000a; padding: 4px 10px; border-radius: 4px; transition: opacity .3s; }
+.bar.thin { height: 4px; }
+.fill.stam { background: #f6e58d; }
+.mlist { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(620px, 92vw); max-height: 78vh; overflow: auto; background: #0d1117ee; border-radius: 12px; padding: 16px; display: none; pointer-events: auto; box-shadow: 0 10px 40px #000a; }
+.mlist.show { display: block; }
+.mlist-head { font-size: 22px; font-weight: 800; margin-bottom: 10px; }
+.mlist-head small { font-size: 12px; font-weight: 400; opacity: .7; margin-left: 8px; }
+.mrow { border-left: 5px solid #fff; background: #ffffff0d; border-radius: 0 8px 8px 0; padding: 8px 12px; margin-bottom: 8px; cursor: pointer; }
+.mrow:hover { background: #ffffff1c; }
+.mrow.tracked { background: #ffffff26; outline: 1px solid #ffffff55; }
+.mrow-title { font-weight: 700; font-size: 16px; }
+.mrow-meta { font-size: 12px; opacity: .75; margin-top: 1px; }
+.mrow-blurb { font-size: 13px; opacity: .9; margin-top: 3px; }
+.pool { position: absolute; left: 50%; top: 40%; transform: translate(-50%, -50%); background: #000c; padding: 14px 18px; border-radius: 10px; width: 360px; text-align: center; }
+.pool-title { font-size: 14px; margin-bottom: 10px; }
+.pool-track { position: relative; height: 18px; background: #333; border-radius: 9px; }
+.pool-zone { position: absolute; left: 38%; width: 24%; top: 0; bottom: 0; background: #2ecc71; border-radius: 9px; }
+.pool-mark { position: absolute; top: -4px; width: 6px; height: 26px; background: #fff; border-radius: 3px; margin-left: -3px; }
+#fade.quick { transition: opacity .25s; }

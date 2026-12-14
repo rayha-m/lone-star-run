@@ -6,6 +6,26 @@ export interface Blip {
   color: string;
   shape?: 'dot' | 'square' | 'ring';
   size?: number;
+  /** One-letter icon drawn inside the blip (S = store, $ = mission, etc.). */
+  letter?: string;
+}
+
+export interface NavArrow {
+  angle: number; // world yaw toward the target
+  dist: number;
+  label: string;
+  color: string;
+}
+
+export interface MissionRow {
+  id: string;
+  title: string;
+  blurb: string;
+  pay: string;
+  color: string;
+  dist: number;
+  done: boolean;
+  tracked: boolean;
 }
 
 export interface HUDState {
@@ -27,6 +47,14 @@ export interface HUDState {
   heading: number; // camera yaw
   blips: Blip[];
   fps: number;
+  missionTitle: string;
+  missionColor: string;
+  info: string;
+  nav: NavArrow | null;
+  route: [number, number][] | null;
+  routeColor: string;
+  stamina: number; // 0..1
+  status: string; // small status line (drunk, engine sputtering…)
 }
 
 /**
@@ -59,11 +87,15 @@ export class HUD {
           <div class="bars">
             <div class="bar"><div id="hp" class="fill hp"></div></div>
             <div class="bar" id="carbar"><div id="carhp" class="fill car"></div></div>
+            <div class="bar thin"><div id="stam" class="fill stam"></div></div>
           </div>
           <div id="street" class="street"></div>
         </div>
         <div id="speedo" class="speedo"><span id="mph">0</span><small>mph</small></div>
-        <div id="objective" class="objective"></div>
+        <div id="objpanel" class="objpanel"><div id="obj-title" class="obj-title"></div><div id="objective" class="obj-text"></div><div id="obj-info" class="obj-info"></div></div>
+        <div id="nav" class="nav"><div id="nav-arrow" class="nav-arrow">▲</div><div id="nav-text" class="nav-text"></div></div>
+        <div id="status" class="status"></div>
+        <div id="mlist" class="mlist"><div class="mlist-head">Missions <small>Tab to close · click one to set GPS</small></div><div id="mlist-rows"></div></div>
         <div id="timer" class="timer"></div>
         <div id="prompt" class="prompt"></div>
         <div id="bust" class="bust"><div id="bustfill"></div></div>
@@ -71,7 +103,8 @@ export class HUD {
         <div id="fps" class="fps"></div>
       </div>`,
     );
-    for (const id of ['clock', 'cash', 'stars', 'hp', 'carhp', 'carbar', 'street', 'speedo', 'mph', 'objective', 'timer', 'prompt', 'bust', 'bustfill', 'banner', 'banner-title', 'banner-sub', 'fps'])
+    for (const id of ['clock', 'cash', 'stars', 'hp', 'carhp', 'carbar', 'street', 'speedo', 'mph', 'objective', 'timer', 'prompt', 'bust', 'bustfill', 'banner', 'banner-title', 'banner-sub', 'fps',
+      'objpanel', 'obj-title', 'obj-info', 'nav', 'nav-arrow', 'nav-text', 'status', 'mlist', 'mlist-rows', 'stam'])
       this.el[id] = document.getElementById(id)!;
     this.el.stars.innerHTML = Array.from({ length: 5 }, () => '<span class="star">★</span>').join('');
     this.map = document.getElementById('minimap') as HTMLCanvasElement;
@@ -96,6 +129,35 @@ export class HUD {
       if (!p) continue;
       a.polygon.forEach(([x, z], i) => (i ? p.lineTo(x, z) : p.moveTo(x, z)));
       p.closePath();
+    }
+  }
+
+  get listOpen() {
+    return this.el.mlist.classList.contains('show');
+  }
+
+  /** Show/refresh the mission list. onPick is called with a mission id when a row is clicked. */
+  showMissionList(open: boolean, rows: MissionRow[], onPick: (id: string) => void) {
+    this.el.mlist.classList.toggle('show', open);
+    if (!open) return;
+    const box = this.el['mlist-rows'];
+    box.textContent = '';
+    for (const r of rows) {
+      const row = document.createElement('div');
+      row.className = 'mrow' + (r.tracked ? ' tracked' : '');
+      row.style.borderLeftColor = r.color;
+      const t = document.createElement('div');
+      t.className = 'mrow-title';
+      t.textContent = `${r.done ? '✓ ' : ''}${r.title}`;
+      const meta = document.createElement('div');
+      meta.className = 'mrow-meta';
+      meta.textContent = `${r.pay} · ${Math.round(r.dist)} m${r.tracked ? ' · GPS set' : ''}`;
+      const b = document.createElement('div');
+      b.className = 'mrow-blurb';
+      b.textContent = r.blurb;
+      row.append(t, meta, b);
+      row.addEventListener('click', () => onPick(r.id));
+      box.appendChild(row);
     }
   }
 
@@ -126,7 +188,23 @@ export class HUD {
     this.el.prompt.textContent = s.prompt;
     this.el.prompt.style.opacity = s.prompt ? '1' : '0';
     this.el.objective.textContent = s.objective;
-    this.el.objective.style.opacity = s.objective ? '1' : '0';
+    this.el['obj-title'].textContent = s.missionTitle;
+    this.el['obj-title'].style.color = s.missionColor;
+    this.el.objpanel.style.borderLeftColor = s.missionColor;
+    this.el['obj-info'].textContent = s.info;
+    this.el.objpanel.style.display = s.objective ? 'block' : 'none';
+    this.el.stam.style.width = `${Math.round(s.stamina * 100)}%`;
+    this.el.status.textContent = s.status;
+    this.el.status.style.opacity = s.status ? '1' : '0';
+    if (s.nav) {
+      this.el.nav.style.display = 'flex';
+      // screen-space angle: 0 = straight ahead
+      const rel = -(s.nav.angle - s.heading);
+      this.el['nav-arrow'].style.transform = `rotate(${rel}rad)`;
+      this.el['nav-arrow'].style.color = s.nav.color;
+      const d = s.nav.dist > 1000 ? `${(s.nav.dist / 1000).toFixed(1)} km` : `${Math.round(s.nav.dist)} m`;
+      this.el['nav-text'].textContent = `${s.nav.label} · ${d}`;
+    } else this.el.nav.style.display = 'none';
     if (s.timer !== null) {
       const t = Math.max(0, s.timer);
       this.el.timer.textContent = `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
@@ -169,6 +247,16 @@ export class HUD {
     g.lineCap = 'square';
     g.stroke(this.roads);
     const inv = 1 / scale;
+    if (s.route && s.route.length > 1) {
+      // GPS route, like the purple line in GTA
+      g.strokeStyle = s.routeColor;
+      g.lineWidth = 5 * inv;
+      g.lineJoin = 'round';
+      g.lineCap = 'round';
+      g.beginPath();
+      s.route.forEach(([x, z], i) => (i ? g.lineTo(x, z) : g.moveTo(x, z)));
+      g.stroke();
+    }
     for (const b of s.blips) {
       // keep blips at the rim when off-screen
       let dx = b.x - s.playerX, dz = b.z - s.playerZ;
@@ -187,6 +275,18 @@ export class HUD {
       else g.arc(s.playerX + dx, s.playerZ + dz, r, 0, Math.PI * 2);
       g.fill();
       g.stroke();
+      if (b.letter) {
+        // draw the letter upright regardless of map rotation
+        g.save();
+        g.translate(s.playerX + dx, s.playerZ + dz);
+        g.rotate(Math.PI / 2 - s.heading);
+        g.fillStyle = '#111';
+        g.font = `bold ${r * 1.5}px sans-serif`;
+        g.textAlign = 'center';
+        g.textBaseline = 'middle';
+        g.fillText(b.letter, 0, r * 0.08);
+        g.restore();
+      }
     }
     g.restore();
     // player arrow (always pointing up)
