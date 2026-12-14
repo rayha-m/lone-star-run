@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import type { CityData, Vec2 } from './CityData';
 import { distToPolygonEdge, distToSegment, pointInPolygon } from './CityData';
 import { Group, groups, RAPIER, type Physics } from '../physics/Physics';
-import { FACADE, flat, glow, makeFacadeTextures, Palette } from '../render/Materials';
+import { FACADE, flat, glow, Palette } from '../render/Materials';
+import { facade, textures, worldUV, type FacadeKind } from '../render/Textures';
 import { createCapitol, lampGeometries, rampGeometry, treeGeometries } from '../render/Models';
 import { rng } from '../core/math';
 
@@ -33,6 +34,8 @@ export class CityBuilder {
   private heights!: Float32Array;
   private hf = { minX: 0, minZ: 0, cell: 4, cols: 0, rows: 0 };
   private poolMat?: THREE.MeshBasicMaterial;
+  /** Water materials whose normal map scrolls (see animate). */
+  private waterMats: THREE.MeshStandardMaterial[] = [];
   /** Breakable street furniture keyed by its sensor collider handle. */
   readonly breakables = new Map<number, Breakable>();
   private treeMeshes: THREE.InstancedMesh[] = [];
@@ -104,7 +107,10 @@ export class CityBuilder {
         if (h === 0 && edge > 0) h += Math.min(edge * 0.1, 9) * (0.6 + 0.4 * Math.sin(x * 0.03) * Math.cos(z * 0.025));
         H[j * (cols + 1) + i] = h;
         pos.push(x, h, z);
-        const c = h < -0.2 || shore < 5 ? sand.clone().lerp(dirt, r.next() * 0.3) : grass.clone().lerp(grassDark, r.next() * 0.45);
+        // the grass texture carries the color; vertex colors only tint (white = untinted)
+        const c = h < -0.2 || shore < 5
+          ? sand.clone().lerp(dirt, r.next() * 0.3).lerp(new THREE.Color('#ffffff'), 0.1).multiplyScalar(1.35)
+          : grass.clone().lerp(grassDark, r.next() * 0.45).lerp(new THREE.Color('#ffffff'), 0.72);
         colors.push(c.r, c.g, c.b);
       }
     this.heights = H;
@@ -119,7 +125,9 @@ export class CityBuilder {
     g.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
     g.setIndex(idx);
     g.computeVertexNormals();
-    const mesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, flatShading: true }));
+    const T = textures();
+    worldUV(g, T.grass.scale);
+    const mesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, map: T.grass.map, normalMap: T.grass.normalMap }));
     mesh.receiveShadow = true;
     this.group.add(mesh);
 
@@ -137,10 +145,13 @@ export class CityBuilder {
       const shape = new THREE.Shape(w.polygon.map(([x, z]) => new THREE.Vector2(x, -z)));
       const geo = new THREE.ShapeGeometry(shape);
       geo.rotateX(-Math.PI / 2);
-      const m = new THREE.Mesh(
-        geo,
-        new THREE.MeshStandardMaterial({ color: Palette.water, roughness: 0.15, metalness: 0.1, transparent: true, opacity: 0.88 }),
-      );
+      worldUV(geo, T.water.scale);
+      const wmat = new THREE.MeshStandardMaterial({
+        color: '#2f7fae', roughness: 0.06, metalness: 0.2, transparent: true, opacity: 0.9,
+        normalMap: T.water.normalMap, normalScale: new THREE.Vector2(0.35, 0.35), envMapIntensity: 1.4,
+      });
+      this.waterMats.push(wmat);
+      const m = new THREE.Mesh(geo, wmat);
       m.position.y = WATER_LEVEL;
       m.receiveShadow = true;
       this.group.add(m);
@@ -175,7 +186,14 @@ export class CityBuilder {
     }
     colors.stripe = Palette.laneWhite;
     for (const [kind, geos] of byKind) {
-      const mesh = new THREE.Mesh(mergeGeometries(geos), flat(colors[kind], { flatShading: false, polygonOffset: true, polygonOffsetFactor: -1 }));
+      const merged = mergeGeometries(geos);
+      const T2 = textures();
+      const set = kind === 'park' ? T2.grass : kind === 'lot' ? T2.asphalt : kind === 'plaza' ? T2.concrete : null;
+      if (set) worldUV(merged, set.scale);
+      const mat = set
+        ? new THREE.MeshStandardMaterial({ color: kind === 'park' ? '#d8f0c8' : '#ffffff', map: set.map, normalMap: set.normalMap, roughness: 0.95, polygonOffset: true, polygonOffsetFactor: -1 })
+        : flat(colors[kind], { flatShading: false, polygonOffset: true, polygonOffsetFactor: -1 });
+      const mesh = new THREE.Mesh(merged, mat);
       mesh.receiveShadow = true;
       this.group.add(mesh);
     }
@@ -247,16 +265,18 @@ export class CityBuilder {
         disc(walk, n.x, n.z, h + SW, 0.05);
       }
     }
-    const add = (arr: number[], mat: THREE.Material) => {
+    const add = (arr: number[], mat: THREE.Material, uvScale = 0) => {
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.Float32BufferAttribute(arr, 3));
       g.computeVertexNormals();
+      if (uvScale) worldUV(g, uvScale);
       const m = new THREE.Mesh(g, mat);
       m.receiveShadow = true;
       this.group.add(m);
     };
-    add(walk, flat(Palette.sidewalk, { flatShading: false }));
-    add(road, flat(Palette.road, { flatShading: false, roughness: 0.95 }));
+    const T = textures();
+    add(walk, new THREE.MeshStandardMaterial({ map: T.concrete.map, normalMap: T.concrete.normalMap, roughness: 0.9 }), T.concrete.scale);
+    add(road, new THREE.MeshStandardMaterial({ map: T.asphalt.map, normalMap: T.asphalt.normalMap, roughness: 0.92 }), T.asphalt.scale);
     add(yellow, flat(Palette.laneYellow, { flatShading: false }));
     add(white, flat(Palette.laneWhite, { flatShading: false }));
   }
@@ -316,20 +336,21 @@ export class CityBuilder {
   }
 
   private buildBuildings() {
-    const tex = makeFacadeTextures();
-    const wallMat = new THREE.MeshStandardMaterial({
-      map: tex.color, vertexColors: true, roughness: 0.75, emissiveMap: tex.emissive, emissive: 0xffffff, emissiveIntensity: 0,
-    });
-    this.nightGlow.push({ mat: wallMat, max: 0.75 });
-    const roofMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, flatShading: true, side: THREE.DoubleSide });
-    const wall = { pos: [] as number[], uv: [] as number[], col: [] as number[] };
+    // one merged mesh per facade style (glass towers, limestone, brick, stucco)
+    const kinds: FacadeKind[] = ['glass', 'limestone', 'brick', 'stucco'];
+    const walls = new Map<FacadeKind, { pos: number[]; uv: number[]; col: number[] }>(kinds.map((k) => [k, { pos: [], uv: [], col: [] }]));
+    const roofMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, side: THREE.DoubleSide });
     const roof = { pos: [] as number[], col: [] as number[] };
     const tileW = FACADE.BAY_W * FACADE.BAYS, tileH = FACADE.BAY_H * FACADE.BAYS;
     const r = rng(9);
     const extra: THREE.BufferGeometry[] = [];
     for (const bd of this.city.buildings) {
       const fp = ensureCCW(bd.footprint);
-      const c = new THREE.Color(bd.color);
+      const style: FacadeKind =
+        bd.kind === 'tower' || bd.height > 40 ? 'glass' : bd.kind === 'shop' ? r.pick(['brick', 'stucco'] as const) : r.pick(['limestone', 'limestone', 'brick', 'stucco', 'glass'] as const);
+      const wall = walls.get(style)!;
+      // facade textures carry the material; the building color only tints them a little
+      const c = new THREE.Color(bd.color).lerp(new THREE.Color('#ffffff'), style === 'glass' ? 0.55 : 0.7);
       const roofC = c.clone().multiplyScalar(0.72);
       const base = Math.min(...fp.map(([x, z]) => this.terrainHeight(x, z))) - 0.5;
       const top = Math.max(0, base) + bd.height;
@@ -390,13 +411,23 @@ export class CityBuilder {
       }
       if (desc) this.physics.setOwner(this.physics.world.createCollider(desc.setCollisionGroups(STATIC_GROUPS)), 'building');
     }
-    const wg = new THREE.BufferGeometry();
-    wg.setAttribute('position', new THREE.Float32BufferAttribute(wall.pos, 3));
-    wg.setAttribute('uv', new THREE.Float32BufferAttribute(wall.uv, 2));
-    wg.setAttribute('color', new THREE.Float32BufferAttribute(wall.col, 3));
-    wg.computeVertexNormals();
-    const wm = new THREE.Mesh(wg, wallMat);
-    wm.castShadow = wm.receiveShadow = true;
+    for (const [kind, wall] of walls) {
+      if (!wall.pos.length) continue;
+      const f = facade(kind);
+      const mat = new THREE.MeshStandardMaterial({
+        map: f.map, normalMap: f.normalMap, vertexColors: true, roughness: f.roughness, metalness: f.metalness,
+        emissiveMap: f.emissiveMap, emissive: 0xffffff, emissiveIntensity: 0, envMapIntensity: kind === 'glass' ? 0.85 : 0.5,
+      });
+      this.nightGlow.push({ mat, max: 0.55 });
+      const wg = new THREE.BufferGeometry();
+      wg.setAttribute('position', new THREE.Float32BufferAttribute(wall.pos, 3));
+      wg.setAttribute('uv', new THREE.Float32BufferAttribute(wall.uv, 2));
+      wg.setAttribute('color', new THREE.Float32BufferAttribute(wall.col, 3));
+      wg.computeVertexNormals();
+      const wm = new THREE.Mesh(wg, mat);
+      wm.castShadow = wm.receiveShadow = true;
+      this.group.add(wm);
+    }
     const rg = new THREE.BufferGeometry();
     rg.setAttribute('position', new THREE.Float32BufferAttribute(roof.pos, 3));
     rg.setAttribute('color', new THREE.Float32BufferAttribute(roof.col, 3));
@@ -405,7 +436,7 @@ export class CityBuilder {
     rm.castShadow = rm.receiveShadow = true;
     const em = new THREE.Mesh(mergeGeometries(extra), flat('#8d9196'));
     em.castShadow = true;
-    this.group.add(wm, rm, em);
+    this.group.add(rm, em);
   }
 
   private buildProps() {
@@ -418,7 +449,7 @@ export class CityBuilder {
 
     const tg = treeGeometries();
     const trunk = new THREE.InstancedMesh(tg.trunk, flat(Palette.trunk), trees.length);
-    const crown = new THREE.InstancedMesh(tg.crown, flat('#ffffff'), trees.length);
+    const crown = new THREE.InstancedMesh(tg.crown, new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.9 }), trees.length);
     trees.forEach((t, i) => {
       const y = this.terrainHeight(t.x, t.z);
       q.setFromAxisAngle(up, r.next() * 6.28);
@@ -526,6 +557,11 @@ export class CityBuilder {
       im.instanceMatrix.needsUpdate = true;
     }
     return true;
+  }
+
+  /** Per-frame: scroll the water's ripples. */
+  animate(t: number) {
+    for (const m of this.waterMats) if (m.normalMap) m.normalMap.offset.set(t * 0.012, t * 0.007);
   }
 
   /** Night factor 0..1 → glow on windows and lamps. */

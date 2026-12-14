@@ -3,6 +3,7 @@ import type { Vehicle } from '../entities/Vehicle';
 import type { SpawnPoint } from '../world/CityData';
 import { AIDriver } from '../ai/AIDriver';
 import { dist, loopFromFractions, Mission, near, Waiter, Wanderer, type MissionContext, type Status } from './MissionBase';
+import { createCombatMissions } from './combatMissions';
 
 /* -------------------------------------------------------------------------- */
 /*  1. Taco Run — timed delivery with a fragile cargo meter                    */
@@ -904,6 +905,7 @@ export function createMissions(ctx: MissionContext): Mission[] {
   const all: Mission[] = [
     new TacoRun(ctx), new StreetRace(ctx), new HotWheels(ctx), new Rideshare(ctx), new CapitolTour(ctx), new Tail(ctx),
     new RepoMan(ctx), new BigAir(ctx), new Getaway(ctx), new Demolition(ctx), new BailJumper(ctx), new HotLap(ctx),
+    ...createCombatMissions(ctx),
   ];
   const ok = all.filter((m) => m.available(ctx));
   // nudge start markers apart so two missions never share a spot

@@ -84,6 +84,16 @@ export class PedestrianSystem {
     this.peds = this.peds.filter((x) => x !== p);
   }
 
+  /** Knock a pedestrian over (hit by a bullet or a punch). */
+  knock(p: Ped, vx: number, vz: number) {
+    if (p.state === 'down') return;
+    p.state = 'down';
+    p.timer = 15;
+    p.vel.set(vx, 2, vz);
+    p.pos.y += 0.2;
+    this.panic(p.pos.x, p.pos.z, 30);
+  }
+
   /** Make everyone near a point run away. */
   panic(x: number, z: number, radius: number) {
     for (const p of this.peds) {

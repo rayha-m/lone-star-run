@@ -7,6 +7,7 @@ import { defineConfig, type Plugin } from 'vite';
  */
 const CDN = {
   three: 'https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js',
+  'three/examples/jsm/': 'https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/',
   '@dimforge/rapier3d-compat': 'https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.21.0/dist/rapier.mjs',
 };
 
@@ -27,7 +28,7 @@ export default defineConfig(({ mode }) => {
       target: 'es2022',
       chunkSizeWarningLimit: 6000,
       outDir: cdn ? 'dist-cdn' : 'dist',
-      rollupOptions: cdn ? { external: Object.keys(CDN) } : {},
+      rollupOptions: cdn ? { external: (id: string) => id === 'three' || id.startsWith('three/') || id === '@dimforge/rapier3d-compat' } : {},
     },
   };
 });

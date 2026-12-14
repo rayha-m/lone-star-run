@@ -490,8 +490,21 @@ def build(osm: dict, bbox, name: str, seed: int = 7) -> dict:
     best = min((e for e in out_edges if e["kind"] != "bridge"), key=lambda e: edge_dist(e)[0])
     park_on(best, edge_dist(best)[1], "#e24b4a")
 
+    # named districts (approximate centers) for on-screen area names and Austin set dressing
+    district_defs = [
+        ("Capitol", 30.2740, -97.7404, 260), ("Sixth Street", 30.2672, -97.7390, 170), ("Rainey Street", 30.2590, -97.7388, 150),
+        ("Warehouse District", 30.2672, -97.7470, 170), ("Red River", 30.2695, -97.7360, 130), ("Seaholm", 30.2672, -97.7535, 170),
+        ("Congress Avenue", 30.2690, -97.7430, 120), ("Lady Bird Lake", 30.2620, -97.7460, 180), ("South Congress", 30.2560, -97.7480, 230),
+        ("Butler Shores", 30.2625, -97.7540, 190), ("East Austin", 30.2650, -97.7290, 300), ("Waller Creek", 30.2650, -97.7370, 90),
+    ]
+    districts = []
+    for dname, lat, lon, r in district_defs:
+        x, z = proj(lat, lon)
+        districts.append({"name": dname, "x": x, "z": z, "r": r})
+
     return {
         "name": f"{name.title()} (OpenStreetMap)",
+        "districts": districts,
         "bounds": {"minX": minx - 120, "maxX": maxx + 120, "minZ": minz - 120, "maxZ": maxz + 120},
         "nodes": out_nodes,
         "edges": out_edges,

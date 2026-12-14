@@ -5,12 +5,14 @@ import type { Physics } from '../physics/Physics';
 import type { RoadGraph } from '../world/RoadGraph';
 import { yawFromDir } from '../core/math';
 
-export type Crime = 'carjack' | 'pedHit' | 'copHit' | 'crash' | 'explosion' | 'missionHeat';
+export type Crime = 'carjack' | 'pedHit' | 'copHit' | 'crash' | 'explosion' | 'missionHeat' | 'shots';
 
 interface Unit {
   vehicle: Vehicle;
   ai: AIDriver;
   lostT: number;
+  /** Officers already got out (3+ stars). */
+  deployed: boolean;
 }
 
 /**
@@ -36,6 +38,8 @@ export class PoliceSystem {
     private scene: THREE.Scene,
     private graph: RoadGraph,
     private onBusted: () => void,
+    /** At 3+ stars, units that reach the player stop and send officers out on foot. */
+    private onDeploy: (x: number, z: number, yaw: number, swat: boolean) => void = () => {},
   ) {}
 
   get escapeTime() {
@@ -44,8 +48,8 @@ export class PoliceSystem {
 
   report(crime: Crime, witnessed = true) {
     if (!witnessed && this.stars === 0) return;
-    const add: Record<Crime, number> = { carjack: 1, pedHit: 1, copHit: 1, crash: 1, explosion: 1, missionHeat: 0 };
-    const min: Record<Crime, number> = { carjack: 1, pedHit: 1, copHit: 1, crash: 1, explosion: 2, missionHeat: 3 };
+    const add: Record<Crime, number> = { carjack: 1, pedHit: 1, copHit: 1, crash: 1, explosion: 1, missionHeat: 0, shots: 1 };
+    const min: Record<Crime, number> = { carjack: 1, pedHit: 1, copHit: 1, crash: 1, explosion: 2, missionHeat: 3, shots: 1 };
     if (this.stars === 0) {
       this.raise(Math.max(min[crime], add[crime]));
       return;
@@ -53,7 +57,7 @@ export class PoliceSystem {
     // During a chase, fender-benders with traffic don't escalate at all, and
     // serious crimes can add at most one star every 25 seconds. (Previously every
     // bump added half a star, so a 3-star mission hit 5 stars in ~20 s.)
-    if (crime === 'crash' || crime === 'carjack') return;
+    if (crime === 'crash' || crime === 'carjack' || crime === 'shots') return;
     if (this.escalateCooldown > 0) return;
     const inc = crime === 'copHit' || crime === 'explosion' ? 1 : 0.5;
     const before = this.displayStars;
@@ -156,6 +160,17 @@ export class PoliceSystem {
         u.ai.update(dt, { x: gx, z: gz, direct, aggressive: true });
         // slow down when right next to a stopped suspect (box them in)
         const tSpeed = Math.hypot(targetVel.x, targetVel.z);
+        // 3+ stars: pull up close and send officers out with guns
+        if (this.displayStars >= 3 && !u.deployed && d < 26 && Math.abs(v.speed) < 6) {
+          u.deployed = true;
+          this.onDeploy(p.x, p.z, v.yaw, this.displayStars >= 5);
+        }
+        if (u.deployed && d > 70) u.deployed = false; // suspect fled: chase again
+        if (u.deployed) {
+          v.controls = { throttle: 0, steer: 0, handbrake: true };
+          v.sirenOn = true;
+          continue;
+        }
         // don't bulldoze a slow suspect down the street: box them in instead
         if ((d < 10 && tSpeed < 16) || (d < 6 && tSpeed < 25)) v.controls = { throttle: 0, steer: 0, handbrake: true };
       } else {
@@ -198,7 +213,7 @@ export class PoliceSystem {
     v.driver = 'ai';
     v.sirenOn = true;
     v.controls.handbrake = false;
-    this.units.push({ vehicle: v, ai: new AIDriver(v, this.graph, this.physics), lostT: 0 });
+    this.units.push({ vehicle: v, ai: new AIDriver(v, this.graph, this.physics), lostT: 0, deployed: false });
   }
 
   remove(u: Unit) {

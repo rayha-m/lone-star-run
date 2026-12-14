@@ -6,6 +6,8 @@ import type { CarStyle } from '../render/Models';
 import type { Physics } from '../physics/Physics';
 import { createPersonModel, type PersonModel } from '../render/Models';
 import { AIDriver } from '../ai/AIDriver';
+import type { Combat } from '../combat/Combat';
+import type { Arsenal } from '../combat/Weapons';
 
 /** What a mission is allowed to touch. Implemented by Game. */
 export interface MissionContext {
@@ -24,6 +26,10 @@ export interface MissionContext {
   raiseWanted(level: number): void;
   addCash(n: number): void;
   banner(text: string, sub?: string, color?: string): void;
+  combat: Combat;
+  arsenal(): Arsenal;
+  /** Name of the character being played. */
+  characterName(): string;
 }
 
 export type Status = 'running' | 'passed' | 'failed';
@@ -52,6 +58,10 @@ export abstract class Mission {
   abstract readonly color: string;
   /** Rough payout shown in the mission list. */
   abstract readonly pay: string;
+  /** Story chain: id of the mission that must be completed first. */
+  requires?: string;
+  /** Chapter / arc name shown in the mission list. */
+  arc?: string;
   abstract start: SpawnPoint;
   /** Some missions need map features (ramps, a lot...). */
   available(_ctx: MissionContext) {

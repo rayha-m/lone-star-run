@@ -18,6 +18,9 @@ export class CameraRig {
   drunk = 0;
   /** Inside a building: pull the camera in close. */
   indoor = false;
+  /** Over-the-shoulder aiming. */
+  aim = false;
+  private aimBlend = 0;
   private swayT = 0;
 
   constructor(private camera: THREE.PerspectiveCamera, private physics: Physics) {}
@@ -56,7 +59,12 @@ export class CameraRig {
       targetDist = 3.6;
       height = 1.45;
     }
-    this.dist += (targetDist - this.dist) * damp(4, dt);
+    this.aimBlend += ((this.aim ? 1 : 0) - this.aimBlend) * damp(12, dt);
+    if (this.aimBlend > 0.01) {
+      targetDist = targetDist + (2.3 - targetDist) * this.aimBlend;
+      targetFov = targetFov + (48 - targetFov) * this.aimBlend;
+    }
+    this.dist += (targetDist - this.dist) * damp(this.aim ? 14 : 4, dt);
     this.fov += (targetFov - this.fov) * damp(3, dt);
     this.camera.fov = this.fov;
     this.camera.updateProjectionMatrix();
@@ -71,6 +79,11 @@ export class CameraRig {
     const hit = this.physics.world.castRay(ray, d, true, undefined, groups(0xffff, Group.STATIC));
     if (hit) d = Math.max(1.2, hit.timeOfImpact - 0.35);
     const pos = this.target.clone().addScaledVector(dir, d);
+    // shoulder offset to the right while aiming (right vector = (sin yaw, cos yaw))
+    if (this.aimBlend > 0.01) {
+      pos.x += Math.sin(this.yaw) * 0.65 * this.aimBlend;
+      pos.z += Math.cos(this.yaw) * 0.65 * this.aimBlend;
+    }
     pos.y = Math.max(pos.y, focus.y + 0.4);
     if (this.shake > 0.001) {
       pos.x += (Math.random() - 0.5) * this.shake * 0.6;
@@ -84,7 +97,11 @@ export class CameraRig {
       pos.y += Math.sin(this.swayT * 1.3) * 0.25 * k;
     }
     this.camera.position.copy(pos);
-    this.camera.lookAt(this.target);
+    if (this.aimBlend > 0.01) {
+      // look past the player toward the crosshair
+      const ahead = this.target.clone().add(new THREE.Vector3(fx * 20, -sp * 8, fz * 20));
+      this.camera.lookAt(this.target.clone().lerp(ahead, this.aimBlend));
+    } else this.camera.lookAt(this.target);
     if (this.drunk > 0.01) this.camera.rotateZ(Math.sin(this.swayT * 0.7) * 0.12 * this.drunk);
   }
 }

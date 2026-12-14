@@ -1,4 +1,10 @@
 import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+
+export type Quality = 'low' | 'medium' | 'high';
 
 /**
  * Owns the WebGL renderer, scene, camera, lights and sky. DayNight drives
@@ -15,6 +21,14 @@ export class Renderer {
   private stars: THREE.Points;
   /** 0 = full day, 1 = full night. Read by materials that glow at night. */
   night = 0;
+  quality: Quality = 'high';
+  private composer: EffectComposer | null = null;
+  private bloom: UnrealBloomPass | null = null;
+  private pmrem: THREE.PMREMGenerator;
+  private envScene = new THREE.Scene();
+  private envT = 0;
+  private envTarget: THREE.WebGLRenderTarget | null = null;
+  private lastEnvSun = new THREE.Vector3(9, 9, 9);
 
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
@@ -23,6 +37,7 @@ export class Renderer {
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
+    this.pmrem = new THREE.PMREMGenerator(this.renderer);
 
     this.camera = new THREE.PerspectiveCamera(65, 1, 0.1, 1400);
     this.scene.fog = new THREE.Fog(0xbfd9ea, 180, 650);
@@ -51,6 +66,8 @@ export class Renderer {
         horizon: { value: new THREE.Color('#cfe6f5') },
         sunDir: { value: new THREE.Vector3(0, 1, 0) },
         sunColor: { value: new THREE.Color('#fff4d0') },
+        time: { value: 0 },
+        cloudCol: { value: new THREE.Color('#ffffff') },
       },
       vertexShader: /* glsl */ `
         varying vec3 vDir;
@@ -61,13 +78,33 @@ export class Renderer {
         }`,
       fragmentShader: /* glsl */ `
         uniform vec3 top; uniform vec3 horizon; uniform vec3 sunDir; uniform vec3 sunColor;
+        uniform float time; uniform vec3 cloudCol;
         varying vec3 vDir;
+        float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        float noise(vec2 p) {
+          vec2 i = floor(p), f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
+        }
+        float fbm(vec2 p) {
+          float v = 0.0, a = 0.5;
+          for (int i = 0; i < 5; i++) { v += a * noise(p); p *= 2.03; a *= 0.5; }
+          return v;
+        }
         void main() {
-          float h = clamp(vDir.y, 0.0, 1.0);
+          vec3 d = normalize(vDir);
+          float h = clamp(d.y, 0.0, 1.0);
           vec3 col = mix(horizon, top, pow(h, 0.55));
-          float s = max(dot(normalize(vDir), sunDir), 0.0);
+          float s = max(dot(d, sunDir), 0.0);
           col += sunColor * (pow(s, 600.0) * 2.0 + pow(s, 12.0) * 0.25);
-          if (vDir.y < 0.0) col = horizon * 0.9;
+          // drifting cumulus: project the view ray onto a cloud plane
+          if (d.y > 0.02) {
+            vec2 uv = d.xz / (d.y + 0.12) * 1.6 + vec2(time * 0.006, time * 0.002);
+            float c = smoothstep(0.52, 0.78, fbm(uv));
+            float lit = 0.75 + 0.25 * max(dot(d, sunDir), 0.0);
+            col = mix(col, cloudCol * lit, c * smoothstep(0.02, 0.25, d.y) * 0.85);
+          }
+          if (d.y < 0.0) col = horizon * 0.9;
           gl_FragColor = vec4(col, 1.0);
         }`,
     });
@@ -90,13 +127,65 @@ export class Renderer {
     this.stars.frustumCulled = false;
     this.scene.add(this.stars);
 
+    // a second sky mesh in its own scene, rendered into the reflection probe
+    this.envScene.add(new THREE.Mesh(new THREE.SphereGeometry(100, 24, 12), this.skyMat));
+    try {
+      const q = localStorage.getItem('lsr.quality');
+      if (q === 'low' || q === 'medium' || q === 'high') this.quality = q;
+    } catch {
+      /* ignore */
+    }
+    this.applyQuality();
     this.resize();
     window.addEventListener('resize', () => this.resize());
+  }
+
+  /** low: no post FX, small shadows · medium: bloom · high: bloom, MSAA, big soft shadows. */
+  applyQuality() {
+    const q = this.quality;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, q === 'low' ? 1 : q === 'medium' ? 1.5 : 2));
+    const size = q === 'high' ? 4096 : q === 'medium' ? 2048 : 1024;
+    if (this.sun.shadow.mapSize.x !== size) {
+      this.sun.shadow.mapSize.set(size, size);
+      this.sun.shadow.map?.dispose();
+      this.sun.shadow.map = null as unknown as THREE.WebGLRenderTarget;
+    }
+    const sc = this.sun.shadow.camera;
+    sc.left = sc.bottom = q === 'high' ? -120 : -90;
+    sc.right = sc.top = q === 'high' ? 120 : 90;
+    sc.updateProjectionMatrix();
+    this.renderer.shadowMap.type = q === 'high' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+    this.sun.shadow.radius = 3;
+    this.composer?.dispose();
+    this.composer = null;
+    this.bloom = null;
+    if (q !== 'low') {
+      const w = window.innerWidth, h = window.innerHeight;
+      const rt = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, samples: q === 'high' ? 4 : 0 });
+      this.composer = new EffectComposer(this.renderer, rt);
+      this.composer.addPass(new RenderPass(this.scene, this.camera));
+      this.bloom = new UnrealBloomPass(new THREE.Vector2(w, h), 0.35, 0.55, 0.88);
+      this.composer.addPass(this.bloom);
+      this.composer.addPass(new OutputPass());
+    }
+    try {
+      localStorage.setItem('lsr.quality', q);
+    } catch {
+      /* ignore */
+    }
+    this.resize();
+  }
+
+  cycleQuality() {
+    this.quality = this.quality === 'high' ? 'low' : this.quality === 'low' ? 'medium' : 'high';
+    this.applyQuality();
+    return this.quality;
   }
 
   resize() {
     const w = window.innerWidth, h = window.innerHeight;
     this.renderer.setSize(w, h, false);
+    this.composer?.setSize(w, h);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
   }
@@ -128,12 +217,29 @@ export class Renderer {
 
     const lightDir = elev > -0.05 ? sunDir : sunDir.clone().negate().setY(Math.max(0.3, -sunDir.y));
     this.sun.userData.dir = lightDir;
-    this.sun.intensity = 0.7 + day * 1.55;
+    this.sun.intensity = 0.35 + day * 2.15;
     this.sun.color.set('#fff1d6').lerp(new THREE.Color('#ff9a5a'), dusk * 0.6).lerp(new THREE.Color('#8ea6ff'), this.night);
-    this.hemi.intensity = 1.0 + day * 0.2;
+    // the sky reflection probe now provides most ambient light, so the hemisphere light is low
+    this.hemi.intensity = 0.42 + day * 0.23;
     this.hemi.color.set('#cfe8ff').lerp(new THREE.Color('#5668a8'), this.night);
     this.hemi.groundColor.set('#6b7a4a').lerp(new THREE.Color('#2c3244'), this.night);
-    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.toneMappingExposure = 0.95;
+    u.cloudCol.value.set('#ffffff').lerp(new THREE.Color('#ffb48a'), dusk * 0.8).lerp(new THREE.Color('#2a3150'), this.night);
+    if (this.bloom) this.bloom.strength = 0.25 + this.night * 0.65;
+    // refresh the sky reflection probe when the sun has moved noticeably
+    if (this.lastEnvSun.distanceTo(u.sunDir.value) > 0.03 && this.envT <= 0) {
+      this.lastEnvSun.copy(u.sunDir.value);
+      this.envT = 2;
+      const prev = this.envTarget;
+      this.envTarget = this.pmrem.fromScene(this.envScene, 0, 0.1, 200);
+      this.scene.environment = this.envTarget.texture;
+      prev?.dispose();
+    }
+  }
+
+  tick(dt: number) {
+    this.envT -= dt;
+    this.skyMat.uniforms.time.value += dt;
   }
 
   /** Keep the shadow frustum and sky centered on the action. */
@@ -148,6 +254,7 @@ export class Renderer {
   }
 
   render() {
-    this.renderer.render(this.scene, this.camera);
+    if (this.composer) this.composer.render();
+    else this.renderer.render(this.scene, this.camera);
   }
 }

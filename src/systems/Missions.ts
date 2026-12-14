@@ -75,13 +75,18 @@ export class MissionManager {
     for (const m of this.missions) if (near(p, m.start.x, m.start.z, 5)) this.inside.add(m.id);
   }
 
+  /** Story-chained missions stay hidden until the previous one is done. */
+  locked(m: Mission) {
+    return !!m.requires && !this.completed.has(m.requires);
+  }
+
   get byId() {
     return new Map(this.missions.map((m) => [m.id, m]));
   }
 
   /** Start markers visible to the player (for the minimap). */
   get startMarkers() {
-    return this.active ? [] : this.missions.map((m) => ({ x: m.start.x, z: m.start.z, color: m.color, done: this.completed.has(m.id), id: m.id }));
+    return this.active ? [] : this.missions.filter((m) => !this.locked(m)).map((m) => ({ x: m.start.x, z: m.start.z, color: m.color, done: this.completed.has(m.id), id: m.id }));
   }
 
   nearestStart(p: { x: number; z: number }) {
@@ -92,6 +97,7 @@ export class MissionManager {
     }
     let best: { m: Mission; d: number } | null = null;
     for (const m of this.missions) {
+      if (this.locked(m)) continue;
       const d = dist(p, m.start.x, m.start.z);
       // prefer missions not done yet
       const score = d + (this.completed.has(m.id) ? 600 : 0);
@@ -105,9 +111,10 @@ export class MissionManager {
     const p = this.ctx.playerPos();
     for (const m of this.missions) {
       const mk = this.markers.get(m.id)!;
-      mk.beacon.visible = !this.active;
+      const hidden = !!this.active || this.locked(m);
+      mk.beacon.visible = !hidden;
       const d = dist(p, m.start.x, m.start.z);
-      mk.label.visible = !this.active && d < 200;
+      mk.label.visible = !hidden && d < 200;
       mk.beacon.rotation.y += dt * 0.8;
       mk.beacon.children[0].scale.y = 1 + Math.sin(this.t * 3) * 0.12;
       mk.label.position.y = 7 + Math.sin(this.t * 2 + m.start.x) * 0.3;
@@ -118,7 +125,7 @@ export class MissionManager {
       const isIn = near(p, m.start.x, m.start.z, 4.5);
       if (isIn && !this.inside.has(m.id)) {
         this.inside.add(m.id);
-        if (!this.active && this.cooldown <= 0) this.begin(m);
+        if (!this.active && this.cooldown <= 0 && !this.locked(m)) this.begin(m);
       } else if (!isIn && !near(p, m.start.x, m.start.z, 7)) this.inside.delete(m.id);
     }
     if (this.active) {
@@ -133,6 +140,8 @@ export class MissionManager {
         this.ctx.addCash(this.active.reward);
         this.ctx.banner('Mission passed', `+$${this.active.reward.toLocaleString()}`, '#ffd34d');
         this.completed.add(this.active.id);
+        const unlocked = this.missions.find((x) => x.requires === this.active!.id);
+        if (unlocked) setTimeout(() => this.ctx.banner('New mission unlocked', unlocked.title, unlocked.color), 3500);
         this.refreshLabel(this.active);
         try {
           localStorage.setItem('lsr.completed', JSON.stringify([...this.completed]));

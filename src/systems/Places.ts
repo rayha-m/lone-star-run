@@ -11,7 +11,7 @@ import type { Input } from '../core/Input';
 import { rng } from '../core/math';
 import { makeLabel } from './Missions';
 
-export type PlaceKind = 'store' | 'bar' | 'gym' | 'house';
+export type PlaceKind = 'store' | 'bar' | 'gym' | 'house' | 'guns' | 'clothes' | 'barber';
 
 export interface PlayerStats {
   fitness: number; // 0..1 — gym treadmill: more stamina
@@ -41,6 +41,8 @@ export interface PlacesHost {
   save(): void;
   fade(seconds: number): void;
   spawnCar(style: CarStyle, x: number, z: number, yaw: number): Vehicle;
+  /** Open a shop menu (gun counter, clothes rack, barber chair, store counter, wardrobe). */
+  openShop(kind: 'guns' | 'clothes' | 'barber' | 'store' | 'wardrobe'): void;
   removeVehicle(v: Vehicle): void;
 }
 
@@ -85,13 +87,20 @@ export interface PitStop {
   yaw: number;
 }
 
-const ICON: Record<PlaceKind, string> = { store: 'S', bar: 'B', gym: 'G', house: 'H' };
-const COLOR: Record<PlaceKind, string> = { store: '#2ecc71', bar: '#e056fd', gym: '#ff7f50', house: '#f6e58d' };
+const ICON: Record<PlaceKind, string> = { store: 'S', bar: 'B', gym: 'G', house: 'H', guns: 'A', clothes: 'C', barber: 'Y' };
+const COLOR: Record<PlaceKind, string> = { store: '#2ecc71', bar: '#e056fd', gym: '#ff7f50', house: '#f6e58d', guns: '#e74c3c', clothes: '#00cec9', barber: '#fab1a0' };
 const NAMES: Record<PlaceKind, string[]> = {
   store: ['Lone Star 24/7', 'Quik Stop', 'Bluebonnet Mart', 'Armadillo Express'],
   bar: ['The Rusty Spur', 'Neon Coyote', 'Red River Saloon'],
   gym: ['Iron Longhorn Gym', 'Barton Fitness'],
   house: ['Condo on 6th', 'Bungalow on 1st', 'Loft by the Lake'],
+  guns: ['Lone Star Arms', 'Hill Country Guns'],
+  clothes: ['SoCo Threads', 'Barton Boutique'],
+  barber: ['Rainey St Barbers'],
+};
+const BLURB: Record<PlaceKind, string> = {
+  store: 'Snacks · drinks · register', bar: 'Drinks · pool', gym: 'Train stamina & strength', house: '',
+  guns: 'Weapons · ammo · armor', clothes: 'New outfits', barber: 'Haircuts & color',
 };
 const PRICES = [1500, 2500, 4000];
 
@@ -174,7 +183,7 @@ export class Places {
     }
     const pois = Object.values(city.pois);
     const taken: Cand[] = [];
-    const want: [PlaceKind, number][] = [['store', 4], ['bar', 3], ['gym', 2], ['house', 3]];
+    const want: [PlaceKind, number][] = [['store', 4], ['guns', 2], ['clothes', 2], ['bar', 3], ['gym', 2], ['barber', 1], ['house', 3]];
     for (const [kind, n] of want) {
       let count = 0;
       for (const c of cands) {
@@ -208,7 +217,7 @@ export class Places {
     board.position.set(0, 4, 0.05);
     sign.add(frame, door, board);
     this.h.scene.add(sign);
-    const label = makeLabel(kind === 'house' ? name : name, kind === 'house' ? `For sale · $${PRICES[i % 3].toLocaleString()}` : ({ store: 'Snacks · drinks · register', bar: 'Drinks · pool', gym: 'Train stamina & strength' } as Record<string, string>)[kind], COLOR[kind]);
+    const label = makeLabel(name, kind === 'house' ? `For sale · $${PRICES[i % 3].toLocaleString()}` : BLURB[kind], COLOR[kind]);
     label.scale.set(0.15, 0.0375, 1);
     label.position.set(c.x, 5.8, c.z);
     this.h.scene.add(label);
@@ -310,9 +319,10 @@ export class Places {
       if (collide) solid(w, hgt, d, x, y + hgt / 2, z);
       return m;
     };
-    const W = kind === 'store' ? 14 : 16, D = kind === 'store' ? 10 : 12, H = 3.6;
+    const W = kind === 'store' || kind === 'barber' ? 14 : 16, D = kind === 'store' || kind === 'barber' ? 10 : 12, H = 3.6;
     const palette: Record<PlaceKind, [string, string]> = {
       store: ['#d5d8dc', '#f7f1e3'], bar: ['#4a2c2a', '#2c1e1e'], gym: ['#7f8c8d', '#dfe4ea'], house: ['#c8a27c', '#f5efe6'],
+      guns: ['#5d4037', '#d7ccc8'], clothes: ['#eceff1', '#fdfdfd'], barber: ['#263238', '#eceff1'],
     };
     const [floorC, wallC] = palette[kind];
     box(W, 0.2, D, floorC, 0, -0.2, 0);
@@ -356,6 +366,30 @@ export class Places {
         { kind: 'shelf', x: 2.5, z: 2.2, r: 1.3 },
         { kind: 'camera', x: W / 2 - 1.4, z: -D / 2 + 1.4, r: 1.6 },
       );
+    } else if (kind === 'guns') {
+      box(8, 1.1, 1, '#4e342e', 0, 0, -D / 2 + 2.4);
+      box(12, 2.6, 0.3, '#3e2723', 0, 0.4, -D / 2 + 0.3); // pegboard
+      for (let k = 0; k < 7; k++) box(1.1, 0.12, 0.12, '#2b2d31', -5 + k * 1.6, 1.4 + (k % 2) * 0.7, -D / 2 + 0.5, false);
+      box(1.4, 1.4, 0.05, '#ecf0f1', W / 2 - 0.2, 1, 0, false); // target poster
+      clerk = person('#556b2f', 0, -D / 2 + 1.3, -Math.PI / 2);
+      spots.push({ kind: 'gunshop', x: 0, z: -D / 2 + 3.5, r: 2 });
+    } else if (kind === 'clothes') {
+      const cols = ['#e74c3c', '#3498db', '#f1c40f', '#2ecc71', '#9b59b6', '#bf5700', '#2d3436', '#ecf0f1'];
+      for (const rz of [-1.5, 1.5]) {
+        box(5, 0.06, 0.06, '#bdc3c7', -2, 1.6, rz, false);
+        for (let k = 0; k < 8; k++) box(0.45, 0.7, 0.08, cols[k], -4.3 + k * 0.62, 0.9, rz, false);
+      }
+      box(0.1, 2.2, 1.4, '#dfe6e9', W / 2 - 0.3, 0, -1, true, new THREE.MeshStandardMaterial({ color: '#dfe6e9', metalness: 0.9, roughness: 0.1 }));
+      clerk = person('#00cec9', 4, -D / 2 + 1.5, -Math.PI / 2);
+      spots.push({ kind: 'clothes', x: -2, z: 0, r: 2.2 });
+    } else if (kind === 'barber') {
+      for (const cx of [-3, 0, 3]) {
+        box(0.8, 0.5, 0.8, '#b71c1c', cx, 0, -D / 2 + 2);
+        box(0.8, 0.8, 0.15, '#b71c1c', cx, 0.5, -D / 2 + 1.65);
+      }
+      box(10, 1.6, 0.05, '#dfe6e9', 0, 0.9, -D / 2 + 0.2, false, new THREE.MeshStandardMaterial({ color: '#dfe6e9', metalness: 0.9, roughness: 0.1 }));
+      clerk = person('#ecf0f1', 1.2, -D / 2 + 2.6, Math.PI);
+      spots.push({ kind: 'barber', x: 0, z: -D / 2 + 3, r: 1.8 });
     } else if (kind === 'bar') {
       box(9, 1.15, 1, '#6d4c41', -1.5, 0, -D / 2 + 2.4);
       box(9, 2.4, 0.4, '#3e2723', -1.5, 0.3, -D / 2 + 0.4);
@@ -461,11 +495,18 @@ export class Places {
       };
       switch (spot.kind) {
         case 'snack':
-          if (pe) buy(5, () => (this.h.player.health = Math.min(100, this.h.player.health + 25)), 'Breakfast taco');
-          return { prompt: 'E — Buy a snack ($5, +25 health)', consumedF: false };
         case 'drink':
-          if (pe) buy(4, () => (s.stamina = 1), 'Energy drink');
-          return { prompt: 'E — Buy an energy drink ($4, full stamina)', consumedF: false };
+          if (pe) this.h.openShop('store');
+          return { prompt: 'E — Shop (snacks, drinks, first aid)', consumedF: false };
+        case 'gunshop':
+          if (pe) this.h.openShop('guns');
+          return { prompt: 'E — Browse weapons, ammo and armor', consumedF: false };
+        case 'clothes':
+          if (pe) this.h.openShop('clothes');
+          return { prompt: 'E — Try on clothes', consumedF: false };
+        case 'barber':
+          if (pe) this.h.openShop('barber');
+          return { prompt: 'E — Get a haircut', consumedF: false };
         case 'shelf':
           if (pe) {
             this.h.player.health = Math.min(100, this.h.player.health + 10);
@@ -556,12 +597,8 @@ export class Places {
           }
           return { prompt: 'E — Eat from the fridge (heal)', consumedF: false };
         case 'wardrobe':
-          if (pe) {
-            this.setShirt(this.shirtIdx + 1);
-            this.h.save();
-            this.h.banner('New outfit', '', COLOR.house);
-          }
-          return { prompt: 'E — Change outfit', consumedF: false };
+          if (pe) this.h.openShop('wardrobe');
+          return { prompt: 'E — Change outfit (free)', consumedF: false };
       }
       return { prompt: '', consumedF: false };
     }
@@ -668,17 +705,15 @@ export class Places {
 
   private setShirt(i: number) {
     this.shirtIdx = ((i % this.shirts.length) + this.shirts.length) % this.shirts.length;
-    const m = this.h.player.model;
-    m.torso.material = flat(this.shirts[this.shirtIdx]);
-    for (const arm of [m.armL, m.armR]) (arm.children[0] as THREE.Mesh).material = flat(this.shirts[this.shirtIdx]);
+    const pl = this.h.player;
+    pl.setAppearance({ ...pl.model.appearance, topColor: this.shirts[this.shirtIdx] });
   }
 
   private recolor(v: Vehicle) {
     const colors = ['#c0392b', '#2e86de', '#16a085', '#f1c40f', '#ecf0f1', '#2d3436', '#8e44ad'];
     const c = colors[Math.floor(Math.random() * colors.length)];
     v.style.color = c;
-    v.model.body.children[0] && ((v.model.body.children[0] as THREE.Mesh).material = flat(c, { roughness: 0.45, metalness: 0.15, flatShading: true }));
-    v.model.body.children[1] && v.style.kind !== 'van' && ((v.model.body.children[1] as THREE.Mesh).material = flat(c, { roughness: 0.45, metalness: 0.15, flatShading: true }));
+    v.model.paint.color.set(c);
   }
 
   // ---------------------------------------------------------------- pool mini-game

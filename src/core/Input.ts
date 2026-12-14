@@ -22,6 +22,14 @@ export class Input {
     window.addEventListener('keyup', (e) => this.down.delete(e.code));
     window.addEventListener('blur', () => this.down.clear());
     el.addEventListener('click', () => this.lock());
+    // mouse buttons: left = shoot, right = aim (codes 'Mouse0' / 'Mouse2' share the key sets)
+    el.addEventListener('mousedown', (e) => {
+      const code = `Mouse${e.button}`;
+      if (!this.down.has(code)) this.pressed.add(code);
+      this.down.add(code);
+    });
+    window.addEventListener('mouseup', (e) => this.down.delete(`Mouse${e.button}`));
+    el.addEventListener('contextmenu', (e) => e.preventDefault());
     document.addEventListener('pointerlockchange', () => {
       this.pointerLocked = document.pointerLockElement === el;
     });

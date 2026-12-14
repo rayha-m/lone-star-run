@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 import { Group, groups, RAPIER, type Physics } from '../physics/Physics';
-import { animatePerson, createPersonModel, type PersonModel } from '../render/Models';
+import { animatePerson, createPerson, type Appearance, type PersonModel } from '../render/People';
+
+export const DEFAULT_LOOK: Appearance = {
+  body: 'm', skin: '#c68e6a', hair: 'short', hairColor: '#1b1b1b', top: 'tee', topColor: '#2e86de',
+  legs: 'jeans', legsColor: '#2d3436', shoes: '#f5f6fa', hat: 'none', hatColor: '#2d3436', glasses: false,
+};
 import { damp, wrapAngle } from '../core/math';
 import type { Vehicle } from './Vehicle';
 
@@ -16,17 +21,19 @@ export class Player {
   readonly body: RAPIER.RigidBody;
   readonly collider: RAPIER.Collider;
   readonly controller: RAPIER.KinematicCharacterController;
-  readonly model: PersonModel;
+  model: PersonModel;
   vehicle: Vehicle | null = null;
   health = 100;
   facing = 0; // yaw
   grounded = false;
+  /** Arms raised holding a weapon. */
+  aiming = false;
   private vy = 0;
   private walkPhase = 0;
   private moveAmount = 0;
   private knockback = new THREE.Vector3();
 
-  constructor(private physics: Physics, scene: THREE.Scene, x: number, y: number, z: number, yaw: number) {
+  constructor(private physics: Physics, private scene: THREE.Scene, x: number, y: number, z: number, yaw: number, appearance: Appearance = DEFAULT_LOOK) {
     this.body = physics.world.createRigidBody(
       RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(x, y + CENTER_Y, z),
     );
@@ -42,7 +49,7 @@ export class Player {
     this.controller.setApplyImpulsesToDynamicBodies(true);
     this.controller.setCharacterMass(80);
     this.facing = yaw;
-    this.model = createPersonModel('#2e86de', '#2d3436', '#c68e6a', '#1b1b1b');
+    this.model = createPerson(appearance);
     scene.add(this.model.root);
   }
 
@@ -90,6 +97,17 @@ export class Player {
     this.walkPhase += horiz * dt * 1.6;
   }
 
+  /** Rebuild the character model with a new look (clothing store, barber, switching characters). */
+  setAppearance(a: Appearance) {
+    const old = this.model;
+    this.model = createPerson(a);
+    this.model.root.position.copy(old.root.position);
+    this.model.root.rotation.copy(old.root.rotation);
+    this.model.root.visible = old.root.visible;
+    this.scene.remove(old.root);
+    this.scene.add(this.model.root);
+  }
+
   hit(dirX: number, dirZ: number, strength: number) {
     this.knockback.set(dirX * strength, Math.min(8, strength * 0.4), dirZ * strength);
     this.vy = Math.min(8, strength * 0.4);
@@ -101,7 +119,7 @@ export class Player {
     this.model.root.position.copy(p);
     this.model.root.rotation.y = this.facing;
     this.model.root.visible = !this.vehicle;
-    animatePerson(this.model, this.walkPhase, this.grounded ? this.moveAmount : 0.3);
+    animatePerson(this.model, this.walkPhase, this.grounded ? this.moveAmount : 0.3, this.aiming);
     if (!this.grounded) {
       this.model.legL.rotation.z = 0.5;
       this.model.legR.rotation.z = -0.2;

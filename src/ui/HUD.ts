@@ -26,6 +26,9 @@ export interface MissionRow {
   dist: number;
   done: boolean;
   tracked: boolean;
+  arc: string;
+  /** Title of the mission that unlocks this one ('' if available). */
+  locked: string;
 }
 
 export interface HUDState {
@@ -55,6 +58,28 @@ export interface HUDState {
   routeColor: string;
   stamina: number; // 0..1
   status: string; // small status line (drunk, engine sputtering…)
+  weapon: string;
+  ammo: string;
+  armor: number;
+  crosshair: boolean;
+  aiming: boolean;
+  hitMarker: boolean;
+  damage: number; // 0..1 red flash
+}
+
+export interface InventoryView {
+  weapons: { id: string; name: string; ammo: string; current: boolean; key: string }[];
+  items: { id: string; name: string; desc: string; count: number; key: string }[];
+  armor: number;
+  cash: number;
+}
+
+export interface ShopRow {
+  label: string;
+  desc: string;
+  price: number;
+  owned?: boolean;
+  swatch?: string;
 }
 
 /**
@@ -88,6 +113,7 @@ export class HUD {
             <div class="bar"><div id="hp" class="fill hp"></div></div>
             <div class="bar" id="carbar"><div id="carhp" class="fill car"></div></div>
             <div class="bar thin"><div id="stam" class="fill stam"></div></div>
+            <div class="bar thin" id="armorbar"><div id="armor" class="fill armor"></div></div>
           </div>
           <div id="street" class="street"></div>
         </div>
@@ -101,10 +127,18 @@ export class HUD {
         <div id="bust" class="bust"><div id="bustfill"></div></div>
         <div id="banner" class="banner"><div id="banner-title"></div><div id="banner-sub"></div></div>
         <div id="fps" class="fps"></div>
+        <div id="area" class="area"></div>
+        <div id="cross" class="cross"><div class="cross-dot"></div><div id="hitmark" class="hitmark">✕</div></div>
+        <div id="weapon" class="weapon"><div id="wname"></div><div id="wammo"></div></div>
+        <div id="vignette" class="vignette"></div>
+        <div id="dmgdir" class="dmgdir"></div>
+        <div id="inv" class="panel inv"></div>
+        <div id="shop" class="panel shop"></div>
       </div>`,
     );
     for (const id of ['clock', 'cash', 'stars', 'hp', 'carhp', 'carbar', 'street', 'speedo', 'mph', 'objective', 'timer', 'prompt', 'bust', 'bustfill', 'banner', 'banner-title', 'banner-sub', 'fps',
-      'objpanel', 'obj-title', 'obj-info', 'nav', 'nav-arrow', 'nav-text', 'status', 'mlist', 'mlist-rows', 'stam'])
+      'objpanel', 'obj-title', 'obj-info', 'nav', 'nav-arrow', 'nav-text', 'status', 'mlist', 'mlist-rows', 'stam',
+      'area', 'cross', 'hitmark', 'weapon', 'wname', 'wammo', 'vignette', 'dmgdir', 'inv', 'shop', 'armor', 'armorbar'])
       this.el[id] = document.getElementById(id)!;
     this.el.stars.innerHTML = Array.from({ length: 5 }, () => '<span class="star">★</span>').join('');
     this.map = document.getElementById('minimap') as HTMLCanvasElement;
@@ -132,6 +166,103 @@ export class HUD {
     }
   }
 
+  private dmgT = 0;
+  private areaT = 0;
+
+  /** GTA-style district name card when entering a new area. */
+  areaName(name: string) {
+    this.el.area.textContent = name;
+    this.el.area.classList.add('show');
+    this.areaT = 4;
+  }
+
+  /** Show which way damage came from (angle relative to camera, 0 = ahead). */
+  damageFrom(rel: number) {
+    this.dmgT = 0.8;
+    this.el.dmgdir.style.transform = `translate(-50%, -50%) rotate(${-rel}rad)`;
+  }
+
+  get inventoryOpen() {
+    return this.el.inv.classList.contains('show');
+  }
+
+  get shopOpen() {
+    return this.el.shop.classList.contains('show');
+  }
+
+  showInventory(open: boolean, v: InventoryView, onUse: (kind: 'weapon' | 'item', id: string) => void) {
+    const el = this.el.inv;
+    el.classList.toggle('show', open);
+    if (!open) return;
+    el.textContent = '';
+    const head = document.createElement('div');
+    head.className = 'panel-head';
+    head.textContent = 'Inventory';
+    const sub = document.createElement('small');
+    sub.textContent = `  I to close · $${v.cash.toLocaleString()} · armor ${v.armor}`;
+    head.appendChild(sub);
+    el.appendChild(head);
+    const sec = (title: string) => {
+      const h = document.createElement('div');
+      h.className = 'panel-sec';
+      h.textContent = title;
+      el.appendChild(h);
+    };
+    sec('Weapons (Q / mouse wheel to switch)');
+    for (const w of v.weapons) el.appendChild(this.row(`${w.key}`, w.name, w.ammo, w.current ? 'equipped' : '', () => onUse('weapon', w.id)));
+    sec('Items (click or press the number to use)');
+    for (const it of v.items) el.appendChild(this.row(it.key, `${it.name} ×${it.count}`, it.desc, '', () => onUse('item', it.id), it.count === 0));
+  }
+
+  private row(key: string, title: string, desc: string, tag: string, onClick: () => void, dim = false) {
+    const r = document.createElement('div');
+    r.className = 'prow' + (dim ? ' dim' : '');
+    const k = document.createElement('span');
+    k.className = 'pkey';
+    k.textContent = key;
+    const t = document.createElement('span');
+    t.className = 'ptitle';
+    t.textContent = title;
+    const d = document.createElement('span');
+    d.className = 'pdesc';
+    d.textContent = desc;
+    r.append(k, t, d);
+    if (tag) {
+      const g = document.createElement('span');
+      g.className = 'ptag';
+      g.textContent = tag;
+      r.appendChild(g);
+    }
+    r.addEventListener('click', onClick);
+    return r;
+  }
+
+  /** Generic shop menu (gun store, clothes, barber). Number keys or clicks buy. */
+  showShop(open: boolean, title = '', rows: ShopRow[] = [], cash = 0, onBuy: (i: number) => void = () => {}) {
+    const el = this.el.shop;
+    el.classList.toggle('show', open);
+    if (!open) return;
+    el.textContent = '';
+    const head = document.createElement('div');
+    head.className = 'panel-head';
+    head.textContent = title;
+    const sub = document.createElement('small');
+    sub.textContent = `  $${cash.toLocaleString()} · E or Esc to close`;
+    head.appendChild(sub);
+    el.appendChild(head);
+    rows.forEach((r, i) => {
+      const key = i < 9 ? String(i + 1) : i === 9 ? '0' : '';
+      const row = this.row(key, r.label, r.desc, r.owned ? 'owned' : r.price > 0 ? `$${r.price.toLocaleString()}` : 'free', () => onBuy(i), !!r.owned);
+      if (r.swatch) {
+        const sw = document.createElement('span');
+        sw.className = 'swatch';
+        sw.style.background = r.swatch;
+        row.insertBefore(sw, row.children[1]);
+      }
+      el.appendChild(row);
+    });
+  }
+
   get listOpen() {
     return this.el.mlist.classList.contains('show');
   }
@@ -144,14 +275,16 @@ export class HUD {
     box.textContent = '';
     for (const r of rows) {
       const row = document.createElement('div');
-      row.className = 'mrow' + (r.tracked ? ' tracked' : '');
+      row.className = 'mrow' + (r.tracked ? ' tracked' : '') + (r.locked ? ' dim' : '');
       row.style.borderLeftColor = r.color;
       const t = document.createElement('div');
       t.className = 'mrow-title';
       t.textContent = `${r.done ? '✓ ' : ''}${r.title}`;
       const meta = document.createElement('div');
       meta.className = 'mrow-meta';
-      meta.textContent = `${r.pay} · ${Math.round(r.dist)} m${r.tracked ? ' · GPS set' : ''}`;
+      meta.textContent = r.locked
+        ? `🔒 Unlocks after “${r.locked}”${r.arc ? ` · ${r.arc}` : ''}`
+        : `${r.arc ? `${r.arc} · ` : ''}${r.pay} · ${Math.round(r.dist)} m${r.tracked ? ' · GPS set' : ''}`;
       const b = document.createElement('div');
       b.className = 'mrow-blurb';
       b.textContent = r.blurb;
@@ -194,6 +327,21 @@ export class HUD {
     this.el['obj-info'].textContent = s.info;
     this.el.objpanel.style.display = s.objective ? 'block' : 'none';
     this.el.stam.style.width = `${Math.round(s.stamina * 100)}%`;
+    this.el.armorbar.style.display = s.armor > 0 ? 'block' : 'none';
+    this.el.armor.style.width = `${Math.round(s.armor)}%`;
+    this.el.cross.style.display = s.crosshair ? 'block' : 'none';
+    this.el.cross.classList.toggle('aim', s.aiming);
+    this.el.hitmark.style.opacity = s.hitMarker ? '1' : '0';
+    this.el.weapon.style.display = s.weapon ? 'block' : 'none';
+    this.el.wname.textContent = s.weapon;
+    this.el.wammo.textContent = s.ammo;
+    this.el.vignette.style.opacity = String(Math.min(0.85, s.damage));
+    this.dmgT = Math.max(0, this.dmgT - dt);
+    if (this.areaT > 0) {
+      this.areaT -= dt;
+      if (this.areaT <= 0) this.el.area.classList.remove('show');
+    }
+    this.el.dmgdir.style.opacity = String(Math.min(1, this.dmgT * 2));
     this.el.status.textContent = s.status;
     this.el.status.style.opacity = s.status ? '1' : '0';
     if (s.nav) {

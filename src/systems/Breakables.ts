@@ -87,7 +87,7 @@ export class Breakables {
     const mesh = new THREE.Group();
     if (b.kind === 'tree') {
       const trunk = new THREE.Mesh(this.tree.trunk, flat(Palette.trunk));
-      const crown = new THREE.Mesh(this.tree.crown, flat(b.color ?? '#4e8f3a'));
+      const crown = new THREE.Mesh(this.tree.crown, new THREE.MeshStandardMaterial({ color: b.color ?? '#4e8f3a', roughness: 0.9 }));
       trunk.castShadow = crown.castShadow = true;
       mesh.add(trunk, crown);
       mesh.scale.setScalar(b.scale);
