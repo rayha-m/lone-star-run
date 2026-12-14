@@ -1,4 +1,5 @@
 import { padLink, type HostStatus, type Link } from '../remote/Link';
+import { haptic, isIOS } from './haptics';
 
 /**
  * Phone controller page. Left thumb: a floating joystick (walk / steer).
@@ -24,6 +25,17 @@ let tiltOn = false;
 let tiltZero = 0;
 let lastBeta = 0;
 
+/** On an iPhone in Safari (not yet added to the Home Screen), explain how to get full screen. */
+function iosTip() {
+  const standalone = (navigator as Navigator & { standalone?: boolean }).standalone || matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches;
+  if (!isIOS() || standalone) return '';
+  return `<div class="muted tip">iPhone tip: for full screen, tap <b>Share</b> → <b>Add to Home Screen</b>, then open it from there.</div>`;
+}
+
+// iPhone Safari: no pinch-zoom, double-tap zoom, long-press menus or text magnifier while playing
+for (const ev of ['gesturestart', 'gesturechange', 'dblclick', 'contextmenu']) document.addEventListener(ev, (e) => e.preventDefault(), { passive: false });
+document.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false });
+
 function codeFromUrl() {
   return location.hash.replace('#', '').trim().toLowerCase();
 }
@@ -36,6 +48,7 @@ function startScreen(err = '') {
     <input maxlength="6" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="CODE" />
     <button class="big">Connect</button>
     <div class="err">${err}</div>
+    ${iosTip()}
   </div>`);
   root.appendChild(s);
   const input = s.querySelector('input')!;
@@ -77,7 +90,7 @@ async function connect(code: string) {
       layoutButtons();
     }
     renderTop();
-    if (m.buzz && navigator.vibrate) navigator.vibrate(Math.min(400, m.buzz));
+    if (m.buzz) haptic(m.buzz);
   });
 }
 
@@ -135,7 +148,7 @@ function hold(el: HTMLElement, id: string) {
     el.setPointerCapture(e.pointerId);
     state.held.add(id);
     el.classList.add('down');
-    navigator.vibrate?.(8);
+    haptic(8);
   });
   const up = () => {
     state.held.delete(id);
@@ -150,7 +163,7 @@ function tap(el: HTMLElement, id: string) {
   el.addEventListener('pointerdown', (e) => {
     e.preventDefault();
     state.held.add(id);
-    navigator.vibrate?.(8);
+    haptic(8);
     setTimeout(() => state.held.delete(id), 120);
   });
 }
@@ -164,7 +177,7 @@ function toggle(el: HTMLElement, id: string) {
     if (state.toggles.has(id)) state.toggles.delete(id);
     else state.toggles.add(id);
     el.classList.toggle('on', state.toggles.has(id));
-    navigator.vibrate?.(8);
+    haptic(8);
   });
 }
 
