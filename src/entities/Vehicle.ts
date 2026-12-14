@@ -58,6 +58,22 @@ export class Vehicle {
   private pullDir = Math.random() < 0.5 ? -1 : 1;
   private sirenT = 0;
   private headlightOn = false;
+  /** Sideways speed (m/s, + = sliding toward local +Z). */
+  lateral = 0;
+  /** 0..1 how hard the tires are sliding / spinning (skid marks, smoke, screech). */
+  skid = 0;
+  /** In a handbrake-started drift: rear grip stays low until the car straightens. */
+  drifting = false;
+  /** Vertical speed of the last landing (set for one step after touching down). */
+  landImpact = 0;
+  /** Velocity before the latest physics step (crash direction). */
+  prevVel = { x: 0, y: 0, z: 0 };
+  private wasAirborne = false;
+  private accLong = 0;
+  private accLat = 0;
+  private lastFwd = 0;
+  private roll = 0;
+  private pitch = 0;
 
   constructor(
     private physics: Physics,
@@ -179,10 +195,28 @@ export class Vehicle {
     } else brake = 6;
     if (c.handbrake) brake = Math.max(brake, this.driver ? 25 : 60);
 
-    // steering softens with speed
+    // sideways slide (local +Z is the axle direction)
+    const lv = this.body.linvel();
+    const yaw = this.yaw;
+    const fwdV = lv.x * Math.cos(yaw) - lv.z * Math.sin(yaw);
+    this.lateral = lv.x * Math.sin(yaw) + lv.z * Math.cos(yaw);
+    // weight transfer for the body-lean visual
+    this.accLong += ((fwdV - this.lastFwd) / dt - this.accLong) * Math.min(1, dt * 6);
+    this.lastFwd = fwdV;
+    // centripetal acceleration ≈ yaw rate × speed (+ = toward local -Z, the inside of a left turn)
+    this.accLat += (this.body.angvel().y * fwdV - this.accLat) * Math.min(1, dt * 6);
+    const isPlayer = this.driver === 'player';
+    // drift: pulling the handbrake while turning at speed kicks the tail out; the
+    // slide continues (rear grip stays low) until the car straightens or slows
+    if (isPlayer && c.handbrake && absSpeed > 9 && Math.abs(c.steer) > 0.2) this.drifting = true;
+    if (this.drifting && ((Math.abs(this.lateral) < 1.2 && !c.handbrake) || absSpeed < 5 || fwdV < 3 || dead)) this.drifting = false;
+
+    // steering softens with speed, and the wheel responds more slowly when fast (feels heavier)
     const pull = hp < 0.6 && this.driver ? (0.6 - hp) * 0.25 * this.pullDir : 0; // bent alignment
-    const steerTarget = clamp(c.steer + pull, -1, 1) * t.maxSteer * (1 / (1 + absSpeed * 0.045));
-    this.steerSmoothed += (steerTarget - this.steerSmoothed) * Math.min(1, dt * 10);
+    const counter = this.drifting ? 1.35 : 1; // more lock available to catch a slide
+    const steerTarget = clamp(c.steer + pull, -1, 1) * t.maxSteer * counter * (1 / (1 + absSpeed * 0.045));
+    const steerRate = 10 - Math.min(5, absSpeed * 0.12);
+    this.steerSmoothed += (steerTarget - this.steerSmoothed) * Math.min(1, dt * steerRate);
 
     for (let i = 0; i < 4; i++) {
       const front = i < 2;
@@ -191,7 +225,34 @@ export class Vehicle {
       this.controller.setWheelSteering(i, front ? this.steerSmoothed : 0);
       // handbrake locks rear wheels → lower rear grip for drifting
       this.controller.setWheelBrake(i, c.handbrake && front ? brake * 0.2 : brake);
-      this.controller.setWheelFrictionSlip(i, c.handbrake && !front && absSpeed > 6 ? t.grip * 0.45 : t.grip);
+      let grip = t.grip, side = 1;
+      if (!front && c.handbrake && absSpeed > 6) {
+        grip = t.grip * 0.45;
+        side = 0.55;
+      } else if (!front && this.drifting) {
+        grip = t.grip * 0.8;
+        side = 0.85;
+      }
+      this.controller.setWheelFrictionSlip(i, grip);
+      this.controller.setWheelSideFrictionStiffness(i, side);
+    }
+    if (this.drifting && !this.airborne) {
+      // arcade assist: steering swings the tail (but never past a controllable
+      // rate), counter-steer catches it, and the slide keeps its momentum
+      const m = this.body.mass();
+      const yawRate = this.body.angvel().y;
+      const opposing = Math.sign(c.steer) !== Math.sign(yawRate);
+      if (Math.abs(yawRate) < 1.5 || opposing) this.body.applyTorqueImpulse({ x: 0, y: c.steer * m * 2.2 * dt, z: 0 }, true);
+      // once the handbrake is released the steering sets how fast the car rotates:
+      // hold the turn to keep the angle, let go or counter-steer to straighten out
+      if (!c.handbrake) {
+        const target = c.steer * 1.25;
+        this.body.applyTorqueImpulse({ x: 0, y: (target - yawRate) * m * 3 * dt, z: 0 }, true);
+      }
+      if (c.throttle > 0 && fwdV > 0) {
+        const f = this.forward;
+        this.body.applyImpulse({ x: f[0] * m * 3 * c.throttle * dt, y: 0, z: f[1] * m * 3 * c.throttle * dt }, true);
+      }
     }
     if (engine !== 0 || c.steer !== 0) this.body.wakeUp();
     this.controller.updateVehicle(dt, undefined, groups(0xffff, Group.STATIC | Group.VEHICLE | Group.TRAFFIC));
@@ -207,6 +268,24 @@ export class Vehicle {
     }
 
     if (this.health <= 0 && !this.wrecked) this.onFire += dt;
+
+    // landing jolt (camera + sound) and how hard the tires are working
+    this.landImpact = 0;
+    if (this.wasAirborne && contact) this.landImpact = Math.max(0, -this.prevVel.y);
+    this.wasAirborne = !contact;
+    const slipLat = clamp((Math.abs(this.lateral) - 2.5) / 6, 0, 1);
+    const burnout = this.driver && !dead && c.throttle > 0.8 && speed > -1 && speed < 7 && !c.handbrake ? 0.7 * (1 - Math.max(0, speed) / 7) : 0;
+    const lock = c.handbrake && absSpeed > 5 ? Math.min(1, absSpeed / 15) : 0;
+    const hardBrake = c.throttle < 0 && speed > 14 ? 0.45 : 0;
+    this.skid = contact ? Math.max(slipLat, burnout, lock, hardBrake) : 0;
+  }
+
+  /** Remember the velocity before the physics step (to know where crashes come from). */
+  storeVelocity() {
+    const v = this.body.linvel();
+    this.prevVel.x = v.x;
+    this.prevVel.y = v.y;
+    this.prevVel.z = v.z;
   }
 
   /** Copy physics transform to the model. Call once per rendered frame. */
@@ -214,6 +293,13 @@ export class Vehicle {
     const p = this.body.translation(), q = this.body.rotation();
     this.model.root.position.set(p.x, p.y, p.z);
     this.model.root.quaternion.set(q.x, q.y, q.z, q.w);
+    // body leans out of corners, squats when accelerating, dives when braking
+    if (dt > 0) {
+      const k = Math.min(1, dt * 8);
+      this.roll += (clamp(this.accLat * 0.006, -0.07, 0.07) - this.roll) * k;
+      this.pitch += (clamp(this.accLong * 0.006, -0.05, 0.05) - this.pitch) * k;
+      this.model.body.rotation.set(this.roll, 0, this.pitch);
+    }
     for (let i = 0; i < 4; i++) {
       const w = this.model.wheels[i];
       const len = this.controller.wheelSuspensionLength(i) ?? SUSPENSION_REST;

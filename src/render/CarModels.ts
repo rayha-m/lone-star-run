@@ -16,6 +16,11 @@ export interface CarModel {
   brakeLights: THREE.MeshStandardMaterial;
   paint: THREE.MeshPhysicalMaterial;
   siren?: { red: THREE.MeshStandardMaterial; blue: THREE.MeshStandardMaterial };
+  /** Painted body shell (dented by crashes). */
+  shell: THREE.Mesh;
+  glass: THREE.Mesh;
+  /** Parts that can break off: userData.side = 'front' | 'rear' | 'left' | 'right'. */
+  detachables: THREE.Object3D[];
 }
 
 export interface CarStyle {
@@ -155,22 +160,30 @@ export function createCarModel(style: CarStyle): CarModel {
 
   // bumpers, grille, mirrors, trim
   const front = prof.body[0][0], rear = prof.body[prof.body.length - 1][0];
+  const detachables: THREE.Object3D[] = [];
+  const detach = (o: THREE.Object3D, side: string) => {
+    o.userData.side = side;
+    detachables.push(o);
+  };
   const bump = (x: number) => {
     const b = new THREE.Mesh(new THREE.CapsuleGeometry(0.11, W - 0.3, 4, 10), trimMat);
     b.rotation.x = Math.PI / 2;
     b.position.set(x, -0.18, 0);
     body.add(b);
+    detach(b, x > 0 ? 'front' : 'rear');
   };
   bump(front + 0.02);
   bump(rear - 0.02);
   const grille = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.14, W * 0.5), trimMat);
   grille.position.set(front + 0.01, 0.05, 0);
   body.add(grille);
+  detach(grille, 'front');
   for (const s of [-1, 1]) {
     const mirror = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 8), paint);
     mirror.scale.set(0.8, 0.7, 1.3);
     mirror.position.set(prof.glass[0][0] - 0.15, prof.glass[0][1] + 0.08, s * (W / 2 + 0.06));
     body.add(mirror);
+    detach(mirror, s > 0 ? 'left' : 'right');
     const handle = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.03, 0.02), chromeMat);
     handle.position.set(gx + 0.35, prof.glass[0][1] - 0.08, s * (W / 2 + 0.005));
     body.add(handle);
@@ -225,6 +238,7 @@ export function createCarModel(style: CarStyle): CarModel {
     const wing = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.04, W * 0.95), paint);
     wing.position.set(rear + 0.15, 0.55, 0);
     body.add(wing);
+    detach(wing, 'rear');
     for (const s of [-0.6, 0.6]) {
       const strut = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.2, 0.05), trimMat);
       strut.position.set(rear + 0.18, 0.44, s);
@@ -247,7 +261,7 @@ export function createCarModel(style: CarStyle): CarModel {
     root.add(pivot);
     wheels.push(pivot);
   }
-  return { root, body, wheels, headlights, brakeLights, paint, siren };
+  return { root, body, wheels, headlights, brakeLights, paint, siren, shell, glass, detachables };
 }
 
 /** Push a convex polygon's outline outward by d (miter offset). */

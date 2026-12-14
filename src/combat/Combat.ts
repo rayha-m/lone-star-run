@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { Group, groups, RAPIER, type Physics } from '../physics/Physics';
 import { createPerson, animatePerson, randomAppearance, type Appearance, type PersonModel } from '../render/People';
 import type { Effects } from '../render/Effects';
+import type { Ragdolls } from '../render/Ragdolls';
 import type { Vehicle } from '../entities/Vehicle';
 import type { Ped } from '../ai/Pedestrians';
 import { createGunModel, WEAPONS, type WeaponDef, type WeaponId } from './Weapons';
@@ -66,6 +67,10 @@ const GANG_COLORS = ['#8e44ad', '#c0392b', '#2d3436'];
  * (parked cars) and fire in bursts.
  */
 export class Combat {
+  /** Set by the game: the dead go limp as physics ragdolls. */
+  ragdolls?: Ragdolls;
+  /** An AI gun went off (for sound). */
+  onShot?: (weapon: WeaponId, at: THREE.Vector3) => void;
   combatants: Combatant[] = [];
   private tracers: Tracer[] = [];
   private flash: THREE.PointLight;
@@ -186,6 +191,7 @@ export class Combat {
         t.dead = true;
         t.deadT = 25;
         t.fall = 0;
+        this.ragdolls?.spawn(t.model, new THREE.Vector3(dir.x * 3.5, 1.2, dir.z * 3.5), 3);
       }
     } else {
       this.h.knockPed(t, dir.x * 3, dir.z * 3);
@@ -373,6 +379,7 @@ export class Combat {
     if (!hit) aimPt.add(new THREE.Vector3((Math.random() - 0.5) * 2.5, (Math.random() - 0.3) * 1.5, (Math.random() - 0.5) * 2.5));
     this.tracer(muzzle, aimPt);
     this.muzzleFlash(muzzle);
+    this.onShot?.(c.weapon, muzzle);
     if (hit) {
       const dmg = def.damage * def.pellets * 0.32;
       const pv = this.h.playerVehicle();
@@ -388,6 +395,7 @@ export class Combat {
     for (const c of this.combatants) {
       const m = c.model;
       m.root.visible = c.pos.distanceToSquared(cam) < 160 * 160;
+      if (this.ragdolls?.owns(m)) continue;
       m.root.position.copy(c.pos);
       if (c.dead) {
         m.root.rotation.set(0, c.yaw, (Math.PI / 2) * c.fall, 'YXZ');

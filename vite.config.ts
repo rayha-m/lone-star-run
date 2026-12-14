@@ -9,6 +9,7 @@ const CDN = {
   three: 'https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js',
   'three/examples/jsm/': 'https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/',
   '@dimforge/rapier3d-compat': 'https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.21.0/dist/rapier.mjs',
+  peerjs: 'https://cdn.jsdelivr.net/npm/peerjs@1.5.4/+esm',
 };
 
 function importMap(): Plugin {
@@ -28,7 +29,11 @@ export default defineConfig(({ mode }) => {
       target: 'es2022',
       chunkSizeWarningLimit: 6000,
       outDir: cdn ? 'dist-cdn' : 'dist',
-      rollupOptions: cdn ? { external: (id: string) => id === 'three' || id.startsWith('three/') || id === '@dimforge/rapier3d-compat' } : {},
+      rollupOptions: {
+        // two pages: the game, and the phone controller (pad.html)
+        input: { main: 'index.html', pad: 'pad.html' },
+        ...(cdn ? { external: (id: string) => id === 'three' || id.startsWith('three/') || id === '@dimforge/rapier3d-compat' || id === 'peerjs' } : {}),
+      },
     },
   };
 });

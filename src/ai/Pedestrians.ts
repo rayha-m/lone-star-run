@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { Ragdolls } from '../render/Ragdolls';
 import { animatePerson, createPersonModel, type PersonModel } from '../render/Models';
 import type { RoadGraph } from '../world/RoadGraph';
 import type { RoadNode } from '../world/CityData';
@@ -41,6 +42,8 @@ const HAIR = ['#1b1b1b', '#4a2f1b', '#a67b5b', '#d9b26f', '#7f7f7f'];
  * and get knocked flying by fast cars (reported back to the wanted system).
  */
 export class PedestrianSystem {
+  /** Set by the game: people tumble as physics ragdolls when knocked down. */
+  ragdolls?: Ragdolls;
   peds: Ped[] = [];
   maxPeds = 42;
   radius = 130;
@@ -91,6 +94,7 @@ export class PedestrianSystem {
     p.timer = 15;
     p.vel.set(vx, 2, vz);
     p.pos.y += 0.2;
+    this.ragdolls?.spawn(p.model, new THREE.Vector3(vx, 2, vz));
     this.panic(p.pos.x, p.pos.z, 30);
   }
 
@@ -143,6 +147,7 @@ export class PedestrianSystem {
           p.timer = 12;
           p.vel.set(h.vx * 0.9, 3 + speed * 0.25, h.vz * 0.9);
           p.pos.y += 0.3;
+          this.ragdolls?.spawn(p.model, new THREE.Vector3(h.vx * 1.1, 2.5 + speed * 0.3, h.vz * 1.1), 6 + speed * 0.3);
           knocked.push({ ped: p, byPlayer: h.byPlayer });
           break;
         }
@@ -197,6 +202,7 @@ export class PedestrianSystem {
       // distance culling: peds are small, skip drawing far ones
       p.model.root.visible = !camera || p.pos.distanceToSquared(camera) < 110 * 110;
       if (!p.model.root.visible) continue;
+      if (this.ragdolls?.owns(p.model)) continue;
       p.model.root.position.copy(p.pos);
       if (p.state === 'down') {
         p.model.root.rotation.set(0, p.yaw, Math.min(Math.PI / 2, p.spin * 0.6 + 0.3), 'YXZ');

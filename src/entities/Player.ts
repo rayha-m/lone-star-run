@@ -114,7 +114,11 @@ export class Player {
     this.grounded = false;
   }
 
+  /** True while the body is a ragdoll (knocked flat or wasted). */
+  limp = false;
+
   sync() {
+    if (this.limp) return;
     const p = this.position;
     this.model.root.position.copy(p);
     this.model.root.rotation.y = this.facing;

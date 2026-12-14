@@ -118,3 +118,17 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: #0d1117; f
 .area { position: absolute; right: 34px; bottom: 120px; font-size: 40px; font-weight: 900; font-style: italic; letter-spacing: 1px; color: #fff; -webkit-text-stroke: 1.5px #000; text-shadow: 0 4px 10px #000a; opacity: 0; transform: translateY(10px); transition: opacity .6s, transform .6s; }
 .area.show { opacity: 1; transform: none; }
 .mrow.dim { opacity: .45; cursor: default; }
+
+/* phone controller pairing */
+#remote-panel { position: fixed; right: 24px; top: 50%; transform: translateY(-50%); width: 340px; padding: 20px 22px; border-radius: 18px; background: #0d1017f2; border: 1px solid #2b3240; color: #e8ecf2; font: 500 14px/1.4 system-ui, sans-serif; display: none; z-index: 40; box-shadow: 0 20px 60px #000a; }
+#remote-panel.show { display: block; }
+#remote-panel h2 { margin: 0 0 12px; font-size: 18px; }
+#remote-panel .qr { background: #fff; border-radius: 12px; padding: 8px; width: 220px; height: 220px; margin: 0 auto 12px; }
+#remote-panel .qr svg { width: 100%; height: 100%; display: block; }
+#remote-panel ol { margin: 0 0 10px; padding-left: 20px; }
+#remote-panel .code { color: #a9b3c4; word-break: break-all; font-size: 12px; }
+#remote-panel .code b { color: #fff; }
+#remote-panel .warn { color: #ffcf6b; font-size: 12px; }
+#remote-panel .rp-status { position: static; transform: none; background: none; padding: 0; font-weight: 700; color: #ffcf6b; }
+#remote-panel .rp-status.ok { color: #3ddc84; }
+#remote-panel .hint { color: #6b7385; font-size: 12px; margin: 6px 0 0; }

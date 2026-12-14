@@ -1,0 +1,45 @@
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; }
+html, body { margin: 0; height: 100%; background: #0b0d12; color: #e8ecf2; font: 600 14px/1.2 system-ui, -apple-system, 'Segoe UI', sans-serif; overflow: hidden; overscroll-behavior: none; touch-action: none; }
+#pad { position: fixed; inset: 0; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+.screen { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; text-align: center; padding: 24px; }
+.logo { font-size: 28px; font-weight: 900; letter-spacing: 1px; }
+.logo span { color: #bf5700; }
+.screen input { font: 800 28px/1 ui-monospace, monospace; letter-spacing: 6px; text-transform: uppercase; width: 220px; text-align: center; padding: 10px; border-radius: 12px; border: 2px solid #2b3240; background: #141821; color: #fff; }
+.big { font: 800 18px/1 inherit; padding: 14px 28px; border-radius: 14px; border: 0; background: #bf5700; color: #fff; }
+.muted { color: #8b95a7; font-weight: 500; max-width: 420px; }
+.err { color: #ff7b7b; }
+#rotate { display: none; }
+@media (orientation: portrait) { #rotate.can { display: flex; background: #0b0d12ee; z-index: 50; } }
+
+/* the controller */
+.top { position: absolute; left: 0; right: 0; top: 0; height: 46px; display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: linear-gradient(#0b0d12, #0b0d1200); z-index: 5; }
+.dot { width: 10px; height: 10px; border-radius: 50%; background: #3ddc84; box-shadow: 0 0 8px #3ddc84; flex: none; }
+.dot.off { background: #ff5050; box-shadow: 0 0 8px #ff5050; }
+.who { font-weight: 800; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bars { display: flex; flex-direction: column; gap: 3px; width: 90px; flex: none; }
+.bar { height: 6px; border-radius: 3px; background: #2a2f3a; overflow: hidden; }
+.bar i { display: block; height: 100%; background: #3ddc84; }
+.bar.armor i { background: #74b9ff; }
+.stars { color: #f5c542; letter-spacing: 1px; flex: none; }
+.info { color: #a9b3c4; font-weight: 600; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; text-align: right; }
+.chip { flex: none; padding: 8px 10px; border-radius: 10px; background: #1b202b; border: 1px solid #2b3240; font-size: 12px; font-weight: 800; color: #e8ecf2; }
+.chip.on { background: #bf5700; border-color: #bf5700; }
+
+.zone { position: absolute; top: 46px; bottom: 0; touch-action: none; }
+.left { left: 0; width: 42%; }
+.right { right: 0; width: 58%; }
+.stick-hint { position: absolute; left: 50%; top: 55%; transform: translate(-50%, -50%); width: 130px; height: 130px; border-radius: 50%; border: 2px dashed #2b3240; color: #4a5366; display: flex; align-items: center; justify-content: center; font-size: 12px; pointer-events: none; }
+.look-hint { position: absolute; left: 6%; top: 8%; color: #4a5366; font-size: 12px; pointer-events: none; }
+.base { position: absolute; width: 130px; height: 130px; margin: -65px 0 0 -65px; border-radius: 50%; background: #ffffff10; border: 2px solid #ffffff30; pointer-events: none; }
+.knob { position: absolute; left: 50%; top: 50%; width: 58px; height: 58px; margin: -29px 0 0 -29px; border-radius: 50%; background: #e8ecf2cc; box-shadow: 0 4px 14px #0008; }
+
+.btns { position: absolute; right: 10px; bottom: 10px; display: grid; gap: 10px; grid-template-columns: repeat(3, 72px); grid-auto-rows: 64px; }
+.btn { border-radius: 18px; background: #1b202b; border: 2px solid #2f3747; color: #e8ecf2; font-size: 13px; font-weight: 900; display: flex; align-items: center; justify-content: center; text-align: center; touch-action: none; transition: transform .05s; }
+.btn.down { transform: scale(.94); background: #2f3747; }
+.btn.toggle.on { background: #bf5700; border-color: #e06a10; }
+.btn.fire { background: #a32020; border-color: #d33; grid-row: span 2; font-size: 16px; }
+.btn.fire.down { background: #d33; }
+.btn.gas { background: #1f7a3d; border-color: #2fae58; grid-row: span 2; font-size: 16px; }
+.btn.gas.down { background: #2fae58; }
+.btn.brake { background: #7a1f1f; border-color: #ae2f2f; }
+.btn.wide { grid-column: span 2; }

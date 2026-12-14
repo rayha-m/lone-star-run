@@ -24,6 +24,11 @@ import { DEFAULT_CHARACTERS, serializeCharacters, syncDoubles, type Character } 
 import { Shops, type ShopKind } from '../systems/Shops';
 import { Atmosphere } from '../world/Atmosphere';
 import { Collectibles } from '../systems/Collectibles';
+import { GameAudio } from '../audio/Audio';
+import { Ragdolls } from '../render/Ragdolls';
+import { Debris, dentCar } from '../render/CarDamage';
+import { SkidMarks } from '../render/SkidMarks';
+import { Remote } from '../remote/Remote';
 
 const DAY_SECONDS = 12 * 60; // one in-game day = 12 real minutes
 const MPH = 2.23694;
@@ -54,6 +59,20 @@ export class Game {
   readonly atmosphere: Atmosphere;
   readonly collectibles: Collectibles;
   private lastDistrict = '';
+  readonly audio = new GameAudio();
+  readonly ragdolls: Ragdolls;
+  readonly debris: Debris;
+  readonly skids: SkidMarks;
+  readonly remote: Remote;
+  /** Seconds left lying on the ground after being knocked flat. */
+  private limpT = 0;
+  private lastStep = 0;
+  private lastStars = 0;
+  private lastCash = -1;
+  private lastVehicle: Vehicle | null = null;
+  private tireSmokeT = 0;
+  private slowT = 0;
+  private crashCooldown = new WeakMap<Vehicle, number>();
   get arsenal() {
     return this.characters[this.active].arsenal;
   }
@@ -104,6 +123,20 @@ export class Game {
     this.rig = new CameraRig(this.renderer.camera, physics);
     this.effects = new Effects(this.renderer.scene);
     this.breakables = new Breakables(physics, this.renderer.scene, this.builder, this.effects);
+    this.ragdolls = new Ragdolls(physics);
+    this.debris = new Debris(physics, this.renderer.scene);
+    this.skids = new SkidMarks(this.renderer.scene);
+    this.remote = new Remote(uiRoot, this.input);
+    // browsers only allow sound after a click or key press
+    const unlock = () => this.audio.unlock();
+    window.addEventListener('pointerdown', unlock);
+    window.addEventListener('keydown', unlock);
+    document.addEventListener('visibilitychange', () => {
+      const c = this.audio.ctx;
+      if (!c) return;
+      if (document.hidden) void c.suspend();
+      else void c.resume();
+    });
 
     const s = city.spawns.player;
     this.player = new Player(physics, this.renderer.scene, s.x, 0.1, s.z, s.rot);
@@ -118,12 +151,21 @@ export class Game {
 
     this.traffic = new TrafficSystem(physics, this.renderer.scene, this.graph);
     this.peds = new PedestrianSystem(this.renderer.scene, this.graph, (x, z) => this.builder.terrainHeight(x, z) + 0.05);
+    this.peds.ragdolls = this.ragdolls;
     this.police = new PoliceSystem(physics, this.renderer.scene, this.graph, () => this.busted(), (x, z, yaw, swat) => {
       // two officers jump out beside their car
       const rx = Math.sin(yaw), rz = Math.cos(yaw);
       for (const s of [-1, 1]) this.combat.spawn('cop', x + rx * s * 2.4, z + rz * s * 2.4, swat ? 'rifle' : Math.random() < 0.3 ? 'shotgun' : 'pistol');
     });
     this.hud = new HUD(uiRoot, city);
+    // mission jingles ride on the banners
+    const banner = this.hud.banner.bind(this.hud);
+    this.hud.banner = (t: string, sub?: string, color?: string) => {
+      if (/^mission passed/i.test(t)) this.audio.ui('pass');
+      else if (/^(mission failed|wasted|busted)/i.test(t)) this.audio.ui('fail');
+      else if (/unlocked|golden armadillo/i.test(t)) this.audio.ui('pickup');
+      banner(t, sub, color);
+    };
     this.missions = new MissionManager(this.renderer.scene, this.missionContext());
 
     this.headlight = new THREE.SpotLight('#fff3d6', 0, 70, 0.55, 0.5, 1.2);
@@ -186,7 +228,13 @@ export class Game {
       banner: (t, s2, c) => this.hud.banner(t, s2, c),
       save: () => this.save(),
     });
-    this.combat = new Combat({
+    this.combat = this.makeCombat();
+    this.combat.ragdolls = this.ragdolls;
+    this.combat.onShot = (w, at) => this.audio.gunshot(w, at.x, at.z);
+  }
+
+  private makeCombat() {
+    return new Combat({
       physics: this.physics,
       scene: this.renderer.scene,
       effects: this.effects,
@@ -296,7 +344,15 @@ export class Game {
   frame(dt: number) {
     this.fpsSmooth += (1 / Math.max(dt, 1e-4) - this.fpsSmooth) * 0.05;
     const inp = this.input;
+    // a big crash briefly slows time
+    if (this.slowT > 0) {
+      this.slowT -= dt;
+      dt *= 0.35;
+    }
+    this.remote.update(dt, this.remoteStatus());
     this.rig.look(inp.mouseDX, inp.mouseDY);
+    if (inp.wasPressed('KeyP')) void this.remote.toggle();
+    if (inp.wasPressed('KeyN')) this.hud.banner(this.audio.toggleMute() ? 'Sound off' : 'Sound on', 'N to toggle', '#cccccc');
 
     // an open shop menu takes the keyboard
     if (this.shops.kind) {
@@ -335,6 +391,7 @@ export class Game {
     this.syncVisuals(dt);
     this.updateCamera(dt);
     this.updateHUD(dt);
+    this.updateAudio(dt);
     this.renderer.render();
     inp.endFrame(dt);
   }
@@ -400,8 +457,10 @@ export class Game {
     this.hitMarkT = Math.max(0, this.hitMarkT - dt);
     this.damageFlash = Math.max(0, this.damageFlash - dt * 1.5);
     // weapon select: Q / mouse wheel cycles, 1-5 picks
+    const before = a.current;
     if (inp.wasPressed('KeyQ') || inp.wheel > 0) a.cycle(1);
     if (inp.wheel < 0) a.cycle(-1);
+    if (a.current !== before) this.audio.ui('click');
     if (this.shops.kind) return;
     WEAPON_ORDER.forEach((w, i) => inp.wasPressed(`Digit${i + 1}`) && a.select(w));
     // quick-use items: 6 snack, 7 energy, 8 medkit, 9 armor
@@ -410,7 +469,7 @@ export class Game {
     const canFight = !pl.vehicle && !this.places.inside && !this.hud.listOpen && !this.shops.kind && !this.hud.inventoryOpen;
     this.aiming = canFight && inp.isDown('Mouse2') && a.current !== 'fists';
     if (!canFight) return;
-    if (inp.wasPressed('KeyR')) a.startReload();
+    if (inp.wasPressed('KeyR') && a.startReload()) this.audio.ui('reload');
     const def = a.def;
     const trigger = def.auto ? inp.isDown('Mouse0') : inp.wasPressed('Mouse0');
     if (!trigger) return;
@@ -418,10 +477,15 @@ export class Game {
       if (this.punchT > 0) return;
       this.punchT = 0.45;
       pl.model.armR.rotation.z = Math.PI / 2;
-      this.combat.playerPunch(pl.position, pl.facing);
+      if (this.combat.playerPunch(pl.position, pl.facing)) this.audio.thud(pl.position.x, pl.position.z, 0.8);
       return;
     }
-    if (!a.tryFire()) return;
+    if (!a.tryFire()) {
+      if (a.reloadT > 0 && inp.wasPressed('Mouse0')) this.audio.ui('empty');
+      else if (a.reloadT > 0 && a.reloadT >= a.def.reload - 0.02) this.audio.ui('reload');
+      return;
+    }
+    this.audio.gunshot(a.current, pl.position.x, pl.position.z);
     // aim point: whatever is under the crosshair (screen center)
     const cam = this.renderer.camera;
     const dir = new THREE.Vector3();
@@ -453,6 +517,7 @@ export class Game {
 
   damagePlayer(amount: number, fromX: number, fromZ: number) {
     if (this.respawnT > 0) return;
+    this.remote.buzz(40 + amount * 4);
     let dmg = amount * (1 - this.stats.strength * 0.3);
     const a = this.arsenal;
     if (a.armor > 0) {
@@ -514,7 +579,10 @@ export class Game {
         if (target) this.enter(target);
       }
     }
-    if (inp.wasPressed('KeyR') && pl.vehicle && (pl.vehicle.upright < 0.6 || Math.abs(pl.vehicle.speed) < 3)) pl.vehicle.flip();
+    if (inp.wasPressed('KeyR') && pl.vehicle) {
+      if (pl.vehicle.upright < 0.6) pl.vehicle.flip();
+      else this.radioBanner(this.audio.radio.next());
+    }
     if (inp.wasPressed('KeyH')) document.getElementById('help')?.classList.toggle('show');
   }
 
@@ -623,7 +691,9 @@ export class Game {
       if (k.byPlayer) {
         this.police.report('pedHit', true);
         this.rig.addShake(0.25);
+        this.remote.buzz(60);
       }
+      this.audio.thud(k.ped.pos.x, k.ped.pos.z);
       this.peds.panic(k.ped.pos.x, k.ped.pos.z, 30);
     }
 
@@ -631,22 +701,34 @@ export class Game {
     const stopped = !pl.vehicle || Math.abs(pl.vehicle.speed) < 2.5;
     if (this.respawnT <= 0 && !this.places.inside) this.police.fixedUpdate(dt, ppos, { x: tv.x, z: tv.z }, stopped, !pl.vehicle);
 
+    for (const v of this.allVehicles) v.storeVelocity();
     this.physics.step();
     pl.followVehicle();
     this.handleContacts();
     const propHit = this.breakables.fixedUpdate(dt, this.allVehicles, pl.vehicle);
-    if (propHit > 0) this.rig.addShake(Math.min(0.5, propHit / 25));
+    if (propHit > 0) {
+      this.rig.addShake(Math.min(0.5, propHit / 25));
+      const pvp = pl.vehicle?.position ?? pl.position;
+      this.audio.snap(pvp.x, pvp.z);
+      this.remote.buzz(80);
+    }
     this.checkPlayerHits(dt);
   }
 
   private handleContacts() {
     const pv = this.player.vehicle;
+    const now = performance.now() / 1000;
     for (const c of this.physics.takeContacts()) {
       const oa = this.physics.ownerOf(c.a), ob = this.physics.ownerOf(c.b);
-      for (const [self, other] of [[oa, ob], [ob, oa]] as const) {
+      for (const [self, other, otherHandle] of [[oa, ob, c.b], [ob, oa, c.a]] as const) {
         if (!(self instanceof Vehicle)) continue;
         // calibrated: ~60 kN per m/s of impact speed; < ~3 m/s does nothing
         const dmg = clamp((c.force - 150000) / 32000, 0, 50);
+        // visible damage + sound, at most a few times a second per car (contacts repeat while pushing)
+        if (dmg > 2 && now - (this.crashCooldown.get(self) ?? -1) > 0.3) {
+          this.crashCooldown.set(self, now);
+          this.crashVisuals(self, otherHandle, dmg);
+        }
         // AI cars are tougher so chases/races last; cop rams hurt the player less than walls do
         const copRam = other instanceof Vehicle && this.police.isPolice(other);
         if (dmg > 0) self.damage(self.driver === 'ai' && !self.tags.has('fragile') ? dmg * 0.4 : copRam ? dmg * 0.45 : dmg);
@@ -673,6 +755,50 @@ export class Game {
     }
   }
 
+  /** Dent the car where it was hit, break parts off, sparks + crash sound. */
+  private crashVisuals(v: Vehicle, otherHandle: number, dmg: number) {
+    const w = this.physics.world;
+    const other = w.getCollider(otherHandle);
+    let local: THREE.Vector3 | null = null;
+    if (other) {
+      w.contactPair(v.collider, other, (m, flipped) => {
+        if (local || m.numContacts() === 0) return;
+        const p = flipped ? m.localContactPoint2(0) : m.localContactPoint1(0);
+        if (p) local = new THREE.Vector3(p.x, p.y, p.z);
+      });
+    }
+    const d = carDims(v.style.kind);
+    if (!local) {
+      // fall back to the direction the car was travelling relative to what it hit
+      const ov = this.physics.ownerOf(otherHandle);
+      const rv = new THREE.Vector3(v.prevVel.x, 0, v.prevVel.z);
+      if (ov instanceof Vehicle) rv.sub(new THREE.Vector3(ov.prevVel.x, 0, ov.prevVel.z));
+      if (rv.lengthSq() < 0.01) rv.set(v.forward[0], 0, v.forward[1]);
+      const q = v.body.rotation();
+      rv.applyQuaternion(new THREE.Quaternion(q.x, q.y, q.z, q.w).invert()).normalize();
+      const k = Math.min(d.hx / Math.abs(rv.x || 1e-6), d.hz / Math.abs(rv.z || 1e-6));
+      local = rv.multiplyScalar(k);
+    }
+    const lp = local as THREE.Vector3;
+    lp.y = clamp(lp.y, -0.2, 0.5);
+    const off = dentCar(v.model, lp, dmg, d.hx);
+    const q = v.body.rotation();
+    const quat = new THREE.Quaternion(q.x, q.y, q.z, q.w);
+    const lv = v.body.linvel();
+    for (const o of off) {
+      const out = o.position.clone().setY(0).normalize().applyQuaternion(quat);
+      this.debris.add(o, new THREE.Vector3(lv.x * 0.6 + out.x * 4, 2 + Math.random() * 2, lv.z * 0.6 + out.z * 4));
+    }
+    const p = v.position;
+    const wp = lp.clone().applyQuaternion(quat).add(new THREE.Vector3(p.x, p.y, p.z));
+    this.effects.sparks(wp, Math.min(14, 3 + Math.round(dmg / 3)));
+    this.audio.crash(dmg, wp.x, wp.z);
+    if (v === this.player.vehicle) {
+      this.remote.buzz(60 + dmg * 8);
+      if (dmg > 22) this.slowT = 0.25;
+    }
+  }
+
   /** Cars hitting the player on foot. */
   private checkPlayerHits(dt: number) {
     const pl = this.player;
@@ -690,6 +816,9 @@ export class Game {
         pl.health -= sp * 2.2 * (1 - this.stats.strength * 0.4); // gym strength = tougher
         this.hitCooldown = 1;
         this.rig.addShake(0.6);
+        this.audio.thud(p.x, p.z, 1.3);
+        this.remote.buzz(200);
+        if (sp > 8) this.knockPlayerFlat(new THREE.Vector3(vx * 0.9, 3 + sp * 0.25, vz * 0.9), 2.8);
         return true;
       }
       return false;
@@ -744,6 +873,7 @@ export class Game {
     const lights = this.renderer.night > 0.45;
     for (const v of this.allVehicles) v.setHeadlights(lights && v.driver !== null);
     this.traffic.setHeadlights(lights);
+    this.effects.lightLevel = 1 - this.renderer.night * 0.75;
     this.effects.update(dt);
 
     // damaged cars smoke, burn and explode
@@ -809,6 +939,7 @@ export class Game {
     const p = v.position;
     const pos = new THREE.Vector3(p.x, p.y, p.z);
     this.effects.explosion(pos);
+    this.audio.explosion(pos.x, pos.z);
     v.markWrecked();
     v.body.applyImpulse({ x: 0, y: v.body.mass() * 7, z: 0 }, true);
     v.body.applyTorqueImpulse({ x: v.body.mass() * 2, y: 0, z: v.body.mass() * 1.5 }, true);
@@ -846,8 +977,31 @@ export class Game {
     this.freezeT = 3.5;
   }
 
+  /** The player goes limp (ragdoll) for a few seconds, then gets back up. */
+  private knockPlayerFlat(vel: THREE.Vector3, seconds: number) {
+    const pl = this.player;
+    if (pl.vehicle || this.places.inside) return;
+    this.ragdolls.spawn(pl.model, vel, 5);
+    pl.limp = true;
+    this.limpT = seconds;
+    this.freezeT = Math.max(this.freezeT, seconds);
+  }
+
+  private getUp() {
+    const pl = this.player;
+    if (!pl.limp) return;
+    const r = pl.model.root.position;
+    const x = r.x, z = r.z;
+    this.ragdolls.release(pl.model);
+    pl.limp = false;
+    this.limpT = 0;
+    this.freezeT = 0;
+    if (this.respawnT <= 0) pl.placeAt(x, this.builder.terrainHeight(x, z) + 0.15, z);
+  }
+
   private wasted() {
     if (this.respawnT > 0) return;
+    if (!this.player.vehicle && !this.player.limp) this.knockPlayerFlat(new THREE.Vector3(0, 1, 0), 99);
     this.hud.banner('WASTED', 'Brackenridge ER patched you up', '#ff5050');
     this.missions.abort('You got wasted.');
     this.startRespawn('hospital', 3.5);
@@ -862,6 +1016,7 @@ export class Game {
   private respawn() {
     const to = this.respawnTo;
     const pl = this.player;
+    this.getUp();
     if (pl.vehicle) pl.exitVehicle();
     if (to === 'bank') {
       const pp = pl.position;
@@ -891,6 +1046,14 @@ export class Game {
     this.peds.sync(this.renderer.camera.position);
     this.breakables.sync();
     this.combat.sync();
+    this.ragdolls.update(dt);
+    this.debris.update(dt);
+    if (this.limpT > 0 && this.limpT < 90) {
+      this.limpT -= dt;
+      if (this.limpT <= 0) this.getUp();
+    }
+    this.tireFx(dt);
+    this.footsteps();
     syncDoubles(this.renderer.scene, this.characters, this.active, (x, z) => this.builder.terrainHeight(x, z));
     // the gun in the player's hand follows the selected weapon
     if (this.gunId !== this.arsenal.current || this.gunModel?.parent !== this.player.model.hand) {
@@ -910,12 +1073,115 @@ export class Game {
     } else this.headlight.intensity = 0;
   }
 
+  /** Skid marks and tire smoke from sliding cars near the camera. */
+  private tireFx(dt: number) {
+    this.tireSmokeT -= dt;
+    const puff = this.tireSmokeT <= 0;
+    if (puff) this.tireSmokeT = 0.05;
+    const cam = this.renderer.camera.position;
+    for (const v of this.allVehicles) {
+      const p = v.position;
+      const near = (p.x - cam.x) ** 2 + (p.z - cam.z) ** 2 < 150 * 150;
+      const all4 = v.controls.throttle < 0 && v.skid > 0.3 && !v.controls.handbrake;
+      for (let i = 0; i < 4; i++) {
+        const key = `${v.id}:${i}`;
+        const on = near && v.skid > 0.12 && (i >= 2 || all4) && v.controller.wheelIsInContact(i);
+        const cp = on ? v.controller.wheelContactPoint(i) : null;
+        if (!cp) {
+          this.skids.add(key, new THREE.Vector3(), 0);
+          continue;
+        }
+        const pt = new THREE.Vector3(cp.x, cp.y, cp.z);
+        this.skids.add(key, pt, v.skid);
+        if (puff && v.skid > 0.35 && i >= 2 && Math.random() < v.skid) {
+          const lv = v.body.linvel();
+          this.effects.emit(pt.clone().setY(pt.y + 0.25), new THREE.Vector3(lv.x * 0.15 + (Math.random() - 0.5), 0.6 + Math.random() * 0.6, lv.z * 0.15 + (Math.random() - 0.5)), '#d9d9d9', 0.45, 1.6, 2.6);
+        }
+      }
+    }
+  }
+
+  private footsteps() {
+    const pl = this.player;
+    if (pl.vehicle || pl.limp || !pl.grounded) return;
+    const ph = (pl as unknown as { walkPhase: number }).walkPhase;
+    const step = Math.floor(ph / Math.PI);
+    const amt = (pl as unknown as { moveAmount: number }).moveAmount;
+    if (step !== this.lastStep && amt > 0.2) this.audio.footstep(amt > 0.8);
+    this.lastStep = step;
+  }
+
+  private radioBanner(st: { name: string; freq: string; tagline: string; color: string } | null) {
+    if (st) this.hud.banner(`${st.freq} ${st.name}`, st.tagline, st.color);
+    else this.hud.banner('Radio off', 'R to turn it back on', '#999999');
+  }
+
+  private remoteStatus() {
+    const a = this.arsenal;
+    const st = this.audio.radio.current;
+    return {
+      mode: (this.player.vehicle ? 'car' : 'foot') as 'car' | 'foot',
+      health: this.player.health,
+      armor: a.armor,
+      stars: this.police.displayStars,
+      weapon: WEAPONS[a.current].name,
+      ammo: a.ammoText,
+      cash: this.cash,
+      station: st ? `${st.freq} ${st.name}` : '',
+      name: this.character.name,
+    };
+  }
+
+  /** Per-frame sound: engine, ambience, sirens, radio, and cues for cash / stars / car doors. */
+  private updateAudio(dt: number) {
+    const pv = this.player.vehicle;
+    if (pv !== this.lastVehicle) {
+      this.audio.door();
+      if (pv) {
+        this.audio.ignition();
+        if (this.audio.ready) this.radioBanner(this.audio.radio.current);
+      }
+      this.lastVehicle = pv;
+    }
+    const stars = this.police.displayStars;
+    if (stars > this.lastStars) {
+      this.audio.ui('star');
+      this.remote.buzz(120);
+    }
+    this.lastStars = stars;
+    if (this.lastCash >= 0 && this.cash > this.lastCash) this.audio.ui('cash');
+    else if (this.lastCash >= 0 && this.cash < this.lastCash && this.shops.kind) this.audio.ui('buy');
+    this.lastCash = this.cash;
+    if (pv && pv.landImpact > 4) {
+      this.rig.addShake(Math.min(0.7, pv.landImpact * 0.06));
+      this.audio.crash(Math.min(12, pv.landImpact), pv.position.x, pv.position.z);
+      pv.landImpact = 0;
+    }
+    const cam = this.renderer.camera.position;
+    let traffic = 0;
+    for (const t of this.traffic.cars) if ((t.pos.x - cam.x) ** 2 + (t.pos.y - cam.z) ** 2 < 60 * 60) traffic++;
+    this.audio.update(dt, {
+      listener: { x: cam.x, z: cam.z, yaw: this.rig.yaw },
+      car: pv
+        ? { kind: pv.style.kind ?? 'sedan', speed: pv.speed, throttle: pv.controls.throttle, health: pv.health, sputtering: pv.sputtering, skid: pv.skid, airborne: pv.airborne, dead: pv.health <= 0 || pv.wrecked }
+        : null,
+      indoor: this.places.inside?.kind ?? null,
+      night: this.renderer.night,
+      district: this.lastDistrict,
+      sirens: this.police.units.filter((u) => u.vehicle.sirenOn).map((u) => ({ x: u.vehicle.position.x, z: u.vehicle.position.z })),
+      trafficNear: traffic,
+    });
+  }
+
   private updateCamera(dt: number) {
     const pv = this.player.vehicle;
     if (pv) {
       const p = pv.position;
       const lv = pv.body.linvel();
+      const sp = Math.abs(pv.speed);
+      if (sp > 26) this.rig.addShake(0.004 * Math.min(1, (sp - 26) / 25));
       this.rig.update(dt, new THREE.Vector3(p.x, p.y, p.z), 'car', {
+        lean: clamp(pv.body.angvel().y * pv.speed * 0.0012, -0.045, 0.045),
         carYaw: pv.yaw,
         carSpeed: pv.speed,
         velYaw: pv.speed > 0 ? yawFromDir(lv.x, lv.z) : pv.yaw,
@@ -923,7 +1189,7 @@ export class Game {
         lookBack: this.input.isDown('KeyC'),
       });
     } else {
-      const p = this.player.position;
+      const p = this.player.limp ? this.player.model.root.position.clone() : this.player.position;
       // gently swing behind the player while walking without the mouse
       if (this.input.mouseIdle > 2.5 && !this.input.pointerLocked) {
         const moving = this.input.axis(['KeyS'], ['KeyW']) !== 0;

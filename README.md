@@ -17,8 +17,13 @@ An open-world driving sandbox set in **real downtown Austin, Texas**, that runs 
 | **Two characters** | Switch between Mateo and Jess (X). Each has their own look, weapons, health and gym stats; cash is shared. The other character waits where you left them |
 | **Looks and inventory** | Appearance system (body, skin, hair, top, bottoms, shoes, hat, glasses) with a clothing store, barber and home wardrobe that preview live. Inventory (I) with weapons, ammo, snacks, energy drinks, first-aid kits and armor |
 | **Austin atmosphere** | District name cards (Sixth Street, Rainey, SoCo, Warehouse District…), Sixth Street neon blade signs and string lights, the 1890s moonlight towers, bats flying out from the Congress Avenue bridge at dusk, food trucks, original murals, bluebonnets, live oaks, Texas flags, cowboy hats and burnt orange in the crowd |
-| **Vehicle physics** | Raycast-suspension cars (Rapier `DynamicRayCastVehicleController`). Engine curve, speed-sensitive steering, handbrake drifts with lower rear grip, downforce, air stabilisation, low center of mass |
-| **Damage model** | Crash damage from contact-force events, calibrated against impact speed (about 60 kN per m/s). Damage cuts engine power and top speed; below 35% the engine sputters and the alignment pulls. Smoke, then fire, then explosion with radial impulse and chain damage |
+| **Sound (no audio files)** | Everything is synthesized live with the Web Audio API: an engine whose RPM follows road speed through six gears (with upshift dips, wheelspin flare and a damaged-engine rattle), tire screech driven by sideways slip, wind at speed, crashes with metal and breaking glass, gunshots with a city echo (generated impulse response, darker and wetter with distance), sirens that pan and switch from wail to yelp as cops close in, footsteps, door slams and UI cues. Ambience changes with time and place: traffic hum, birds by day, crickets at night, crowds and club bass on Sixth Street |
+| **Radio** | Four stations of procedurally composed original music (Texas country, East Austin hip-hop, Sixth Street synthwave, Red River blues). Each song is generated from a seed: key, tempo, chord progression, a melody motif, intro/verse/chorus/outro. Stations keep "playing" while you're tuned away, the DJ reads idents with the browser's speech voice, and bars play it through the jukebox |
+| **Vehicle physics** | Raycast-suspension cars (Rapier `DynamicRayCastVehicleController`). Engine curve, speed-sensitive steering that gets heavier with speed, downforce, air stabilisation, low center of mass. Arcade drifting: a handbrake flick kicks the tail out, then steering sets the yaw rate so you can hold or catch the slide while it keeps momentum. Visual body roll, squat and dive from measured acceleration |
+| **Game feel** | Camera shake on crashes, landings and at high speed, FOV that widens with speed, camera lean in corners, a brief slow-motion on big crashes, skid marks (one ring-buffer mesh), soft sprite tire smoke, sparks at the exact contact point |
+| **Damage model** | Crash damage from contact-force events, calibrated against impact speed (about 60 kN per m/s). Damage cuts engine power and top speed; below 35% the engine sputters and the alignment pulls. Body panels dent where they were hit (vertex deformation at the contact point from Rapier's contact manifold), glass cracks, bumpers / mirrors / spoilers break off as physics debris. Smoke, then fire, then explosion with radial impulse and chain damage |
+| **Ragdolls** | People, cops, gang members and the player go limp when hit by cars, shot or killed: six Rapier bodies (torso, head, arms, legs) on spherical joints drive the existing character model, then freeze in place once settled. The player gets back up after a few seconds |
+| **Phone controller** | Press P to show a QR code; the phone opens `pad.html` and connects peer-to-peer over WebRTC (PeerJS for the handshake only). Floating joystick, drag-to-look, buttons that change between on-foot and driving, optional tilt steering, a status bar mirrored from the game, and haptic buzzes on hits and crashes. Phone buttons map onto the same input codes as the keyboard, so no gameplay code knows the difference |
 | **Breakable props** | Trees and street lamps are sensors that cars snap off. They become tumbling physics debris, cost the car health and scrub speed. Slow bumps are blocked; people on foot still collide |
 | **Character controller** | Kinematic capsule with slope limits, auto-step and snap-to-ground. Procedural walk cycle, knockback when hit |
 | **Traffic AI** | Kinematic cars that follow the right-hand lane of the road graph, turn on quadratic Bézier curves and brake for whatever is ahead. A car becomes a fully simulated physics car when you steal or crash into it |
@@ -41,6 +46,9 @@ An open-world driving sandbox set in **real downtown Austin, Texas**, that runs 
 ```
 src/
   core/        Game loop (fixed 60 Hz physics step, variable render), input, math helpers
+  audio/       Procedural sound engine and the four-station radio (Web Audio API)
+  remote/      Phone-controller link (WebRTC / PeerJS) and game-side input bridge
+  pad/         The phone controller page (pad.html)
   physics/     Rapier wrapper: collision groups, contact-force events, ray queries
   world/       CityData format, procedural test city, CityBuilder (meshes + colliders), RoadGraph (A*)
   entities/    Player (character controller), Vehicle (raycast car)
@@ -85,8 +93,9 @@ This writes `public/maps/austin.json` and registers it in `public/maps/manifest.
 - [x] Phase 4: wanted level and police chases
 - [x] Phase 5: missions (12), interiors, properties, Pit Stops, save game
 - [x] Phase 6: stylized-realistic graphics, combat, two characters, looks and inventory, Austin atmosphere, combat mission arc
-- [ ] Next: main story campaign, sound and music, more weapons, gas stations and fuel, witnesses and CCTV for all crimes
-- [ ] Next: chunked streaming for larger maps, GLTF art pass, audio, gamepad and touch controls, traffic lights, fuel and gas stations, witnesses who report crimes
+- [x] Phase 7: sound and radio, game feel, ragdolls, visible car damage, drifting, phone controller
+- [ ] Next: main story campaign, more weapons, gas stations and fuel, witnesses and CCTV for all crimes
+- [ ] Next: chunked streaming for larger maps, GLTF art pass, traffic lights
 
 ## Credits
 

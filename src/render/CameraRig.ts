@@ -22,6 +22,7 @@ export class CameraRig {
   aim = false;
   private aimBlend = 0;
   private swayT = 0;
+  private lean = 0;
 
   constructor(private camera: THREE.PerspectiveCamera, private physics: Physics) {}
 
@@ -38,7 +39,7 @@ export class CameraRig {
     dt: number,
     focus: THREE.Vector3,
     mode: 'foot' | 'car',
-    opts: { carYaw?: number; carSpeed?: number; velYaw?: number; mouseIdle: number; lookBack?: boolean },
+    opts: { carYaw?: number; carSpeed?: number; velYaw?: number; mouseIdle: number; lookBack?: boolean; lean?: number },
   ) {
     const speed = Math.abs(opts.carSpeed ?? 0);
     let targetDist = 5.8;
@@ -47,7 +48,8 @@ export class CameraRig {
     if (mode === 'car') {
       targetDist = 8.5 + Math.min(speed, 45) * 0.07;
       height = 1.6;
-      targetFov = 66 + Math.min(speed, 50) * 0.28;
+      // the view widens as you go faster: sells the speed
+      targetFov = 66 + Math.min(speed, 55) * 0.36;
       if (opts.mouseIdle > 1.2) {
         const desired = speed > 3 && opts.velYaw !== undefined ? opts.velYaw : opts.carYaw ?? this.yaw;
         const d = opts.lookBack ? desired + Math.PI : desired;
@@ -103,5 +105,8 @@ export class CameraRig {
       this.camera.lookAt(this.target.clone().lerp(ahead, this.aimBlend));
     } else this.camera.lookAt(this.target);
     if (this.drunk > 0.01) this.camera.rotateZ(Math.sin(this.swayT * 0.7) * 0.12 * this.drunk);
+    // lean into corners
+    this.lean += ((mode === 'car' ? opts.lean ?? 0 : 0) - this.lean) * damp(4, dt);
+    if (Math.abs(this.lean) > 0.0005) this.camera.rotateZ(this.lean);
   }
 }
