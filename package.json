@@ -6,7 +6,8 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc"
+    "typecheck": "tsc",
+    "build:cdn": "tsc && vite build --mode cdn"
   },
   "keywords": [],
   "author": "Rayha Manam",

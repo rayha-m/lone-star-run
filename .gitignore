@@ -4,3 +4,4 @@ dist/
 .DS_Store
 # raw Overpass downloads can be large; the processed map in public/maps is committed
 scripts/osm/*.raw.json
+dist-cdn/
