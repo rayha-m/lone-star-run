@@ -1,0 +1,75 @@
+# Lone Star Run
+
+An open-world driving sandbox set in Austin, Texas, that runs in the browser. You can walk the city, steal cars, outrun APD and take on missions. Everything runs client-side with **TypeScript**, **Three.js** and **Rapier** physics compiled to WebAssembly. A **Python pipeline** turns real OpenStreetMap data into a playable city.
+
+> **Play:** _add your Vercel link here_ · **Controls:** WASD · Mouse · F to enter/steal · Space handbrake
+
+![screenshot](docs/screenshot-day.png)
+
+## Features
+
+| System | What it does |
+| --- | --- |
+| **Vehicle physics** | Raycast-suspension cars (Rapier `DynamicRayCastVehicleController`). Engine curve, speed-sensitive steering, handbrake drifts with lower rear grip, downforce, air stabilisation, low center of mass |
+| **Damage model** | Crash damage from contact-force events, calibrated against impact speed (about 60 kN per m/s). Smoke, then fire, then explosion with radial impulse and chain damage |
+| **Character controller** | Kinematic capsule with slope limits, auto-step and snap-to-ground. Procedural walk cycle, knockback when hit |
+| **Traffic AI** | Kinematic cars that follow the right-hand lane of the road graph, turn on quadratic Bézier curves and brake for whatever is ahead. A car becomes a fully simulated physics car when you steal or crash into it |
+| **Pedestrians** | Sidewalk wanderers that cross streets, dodge oncoming cars, panic near explosions and get knocked over |
+| **Police and wanted level** | Crimes raise stars. Units spawn out of line of sight and chase with A* pathfinding when far, direct ramming when close. Escape by breaking line of sight; stay stopped near a cop and you're busted |
+| **AI driver** | Shared by police and race rivals: A* route planning, corner-speed anticipation, three-ray obstacle "whiskers", stuck detection with reversing, auto-flip |
+| **Missions** | Delivery against the clock (with a fragile cargo meter), a checkpoint street race against AI rivals, and a steal-the-car-then-lose-the-cops job. Progress is saved in `localStorage` |
+| **Day/night cycle** | Shader sky with sun and moon, stars, lit windows, street-lamp light pools, headlights |
+| **HUD** | Rotating minimap drawn from the map data, wanted stars, bust meter, speedometer, street names, mission objectives and timers |
+| **Real-world maps** | `scripts/osm/build_map.py` converts OpenStreetMap to the game's `CityData` format: road graph with junction splitting, Douglas-Peucker simplification and connected-component filtering; buildings with heights; multipolygon water such as Lady Bird Lake; parks, trees, lamps |
+
+## Architecture
+
+```
+src/
+  core/        Game loop (fixed 60 Hz physics step, variable render), input, math helpers
+  physics/     Rapier wrapper: collision groups, contact-force events, ray queries
+  world/       CityData format, procedural test city, CityBuilder (meshes + colliders), RoadGraph (A*)
+  entities/    Player (character controller), Vehicle (raycast car)
+  ai/          AIDriver, Traffic, Pedestrians, Police / wanted system
+  systems/     Missions
+  render/      Renderer (sky, lights, day/night), CameraRig, Materials, Models, Effects
+  ui/          HUD + minimap
+scripts/osm/   OpenStreetMap → CityData pipeline (Python, standard library only)
+```
+
+**Key design decision:** everything runs off one engine-agnostic `CityData` JSON format (road graph, building footprints, areas, props, spawn points). The procedural test city and the OpenStreetMap importer both produce it, so the renderer, physics and AI don't care where the map came from.
+
+**Upgrade path for graphics:** all materials live in `render/Materials.ts` and all models in `render/Models.ts`. Moving from low-poly to textured PBR or GLTF models means swapping those two files, not touching gameplay code.
+
+**Performance:** buildings, roads and markings are merged into a few large meshes. Trees, lamps and light pools are GPU-instanced. Pedestrians are distance-culled. Traffic stays kinematic and cheap until it needs real physics. Simulation of the whole city takes about 2 ms per frame.
+
+## Running locally
+
+```bash
+npm install
+npm run dev        # http://localhost:5173
+npm run build      # type-check + production build to dist/
+```
+
+### Building the real Austin map
+
+```bash
+python3 scripts/osm/build_map.py            # downloads downtown Austin from the Overpass API
+# or, with a saved Overpass response:
+python3 scripts/osm/build_map.py --input austin.raw.json
+```
+
+This writes `public/maps/austin.json` and registers it in `public/maps/manifest.json`. The game loads it automatically. Add `?map=test` to the URL to force the procedural city.
+
+## Roadmap
+
+- [x] Phase 1: walking, driving, enter/exit/steal, chase camera, test map
+- [ ] Phase 2: real downtown Austin from OpenStreetMap (pipeline done; needs the data run)
+- [x] Phase 3: traffic, pedestrians, day/night
+- [x] Phase 4: wanted level and police chases
+- [x] Phase 5: missions
+- [ ] Next: concave building colliders (convex decomposition), chunked streaming for larger maps, GLTF art pass, audio, gamepad and touch controls, traffic lights
+
+## Credits
+
+Map data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors (ODbL), when the OSM map is used. Built by Rayha Manam.

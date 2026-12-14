@@ -1,0 +1,25 @@
+{
+  "name": "lone-star-run",
+  "version": "1.0.0",
+  "description": "Open-world driving sandbox set in Austin, TX — TypeScript, Three.js, Rapier",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc"
+  },
+  "keywords": [],
+  "author": "Rayha Manam",
+  "license": "MIT",
+  "dependencies": {
+    "@dimforge/rapier3d-compat": "^0.21.0",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.187.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2"
+  },
+  "type": "module",
+  "private": true
+}

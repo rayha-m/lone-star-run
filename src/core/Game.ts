@@ -1,0 +1,615 @@
+import * as THREE from 'three';
+import { Input } from './Input';
+import { clamp, wrapAngle, yawFromDir } from './math';
+import { Physics } from '../physics/Physics';
+import { Renderer } from '../render/Renderer';
+import { CameraRig } from '../render/CameraRig';
+import { Effects } from '../render/Effects';
+import { carDims, type CarStyle } from '../render/Models';
+import { CityBuilder, WATER_LEVEL } from '../world/CityBuilder';
+import { RoadGraph } from '../world/RoadGraph';
+import type { CityData } from '../world/CityData';
+import { Player } from '../entities/Player';
+import { Vehicle } from '../entities/Vehicle';
+import { TrafficSystem, type TrafficCar } from '../ai/Traffic';
+import { PedestrianSystem, type Hazard } from '../ai/Pedestrians';
+import { PoliceSystem } from '../ai/Police';
+import { MissionManager, type MissionContext } from '../systems/Missions';
+import { HUD, type Blip } from '../ui/HUD';
+
+const DAY_SECONDS = 12 * 60; // one in-game day = 12 real minutes
+const MPH = 2.23694;
+
+/**
+ * Top-level game: owns every system and runs the fixed-timestep loop.
+ *   frame → input → N × fixedStep(1/60) → missions → sync visuals → camera → HUD → render
+ */
+export class Game {
+  readonly physics: Physics;
+  readonly renderer: Renderer;
+  readonly input: Input;
+  readonly city: CityData;
+  readonly builder: CityBuilder;
+  readonly graph: RoadGraph;
+  readonly rig: CameraRig;
+  readonly player: Player;
+  readonly traffic: TrafficSystem;
+  readonly peds: PedestrianSystem;
+  readonly police: PoliceSystem;
+  readonly effects: Effects;
+  readonly missions: MissionManager;
+  readonly hud: HUD;
+  vehicles: Vehicle[] = [];
+  cash = 250;
+  timeOfDay = 0.68;
+  private acc = 0;
+  private freezeT = 0;
+  private respawnT = 0;
+  private respawnTo: 'hospital' | 'policeStation' | 'bank' | null = null;
+  private fpsSmooth = 60;
+  private headlight: THREE.SpotLight;
+  private smokeT = 0;
+  private hitCooldown = 0;
+  private cleanupT = 3;
+  private everDriven = new WeakSet<Vehicle>();
+  private lastFrame = performance.now();
+  running = false;
+
+  constructor(canvas: HTMLCanvasElement, physics: Physics, city: CityData, uiRoot: HTMLElement) {
+    this.physics = physics;
+    this.city = city;
+    this.renderer = new Renderer(canvas);
+    this.input = new Input(canvas);
+    this.graph = new RoadGraph(city);
+    this.builder = new CityBuilder(city, physics);
+    this.renderer.scene.add(this.builder.build());
+    this.rig = new CameraRig(this.renderer.camera, physics);
+    this.effects = new Effects(this.renderer.scene);
+
+    const s = city.spawns.player;
+    this.player = new Player(physics, this.renderer.scene, s.x, 0.1, s.z, s.rot);
+    this.rig.yaw = s.rot;
+
+    for (const p of city.props) {
+      if (p.type !== 'parkedCar') continue;
+      const v = new Vehicle(physics, this.renderer.scene, { color: p.color ?? '#c0392b' }, p.x, 1.0, p.z, p.rot ?? 0);
+      v.tags.add('parked');
+      this.vehicles.push(v);
+    }
+
+    this.traffic = new TrafficSystem(physics, this.renderer.scene, this.graph);
+    this.peds = new PedestrianSystem(this.renderer.scene, this.graph, (x, z) => this.builder.terrainHeight(x, z) + 0.05);
+    this.police = new PoliceSystem(physics, this.renderer.scene, this.graph, () => this.busted());
+    this.hud = new HUD(uiRoot, city);
+    this.missions = new MissionManager(this.renderer.scene, this.missionContext());
+
+    this.headlight = new THREE.SpotLight('#fff3d6', 0, 70, 0.55, 0.5, 1.2);
+    this.renderer.scene.add(this.headlight, this.headlight.target);
+
+    try {
+      const c = Number(localStorage.getItem('lsr.cash'));
+      if (c > 0) this.cash = c;
+    } catch {
+      /* ignore */
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  start() {
+    this.running = true;
+    this.lastFrame = performance.now();
+    const loop = () => {
+      if (!this.running) return;
+      const now = performance.now();
+      const dt = Math.min(0.1, (now - this.lastFrame) / 1000);
+      this.lastFrame = now;
+      this.frame(dt);
+      requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
+  }
+
+  /** Advance one rendered frame (also used by automated tests). */
+  frame(dt: number) {
+    this.fpsSmooth += (1 / Math.max(dt, 1e-4) - this.fpsSmooth) * 0.05;
+    const inp = this.input;
+    this.rig.look(inp.mouseDX, inp.mouseDY);
+
+    if (this.respawnT <= 0) this.handleActions();
+    if (inp.isDown('KeyT')) this.timeOfDay = (this.timeOfDay + dt / 20) % 1;
+
+    this.acc += dt;
+    let steps = 0;
+    while (this.acc >= this.physics.fixedDt && steps < 5) {
+      this.fixedStep(this.physics.fixedDt);
+      this.acc -= this.physics.fixedDt;
+      steps++;
+    }
+    if (steps === 5) this.acc = 0;
+
+    this.missions.update(dt);
+    this.updateWorld(dt);
+    this.syncVisuals(dt);
+    this.updateCamera(dt);
+    this.updateHUD(dt);
+    this.renderer.render();
+    inp.endFrame(dt);
+  }
+
+  private get allVehicles() {
+    return [...this.vehicles, ...this.police.units.map((u) => u.vehicle)];
+  }
+
+  // ---------------------------------------------------------------------------
+  private handleActions() {
+    const inp = this.input;
+    const pl = this.player;
+    if (inp.wasPressed('KeyF') || inp.wasPressed('Enter')) {
+      if (pl.vehicle) {
+        if (Math.abs(pl.vehicle.speed) < 12) pl.exitVehicle();
+      } else {
+        const target = this.nearestEnterable();
+        if (target) this.enter(target);
+      }
+    }
+    if (inp.wasPressed('KeyR') && pl.vehicle && (pl.vehicle.upright < 0.6 || Math.abs(pl.vehicle.speed) < 3)) pl.vehicle.flip();
+    if (inp.wasPressed('KeyH')) document.getElementById('help')?.classList.toggle('show');
+  }
+
+  private nearestEnterable(): { kind: 'vehicle'; v: Vehicle } | { kind: 'traffic'; t: TrafficCar } | null {
+    const p = this.player.position;
+    let best: { kind: 'vehicle'; v: Vehicle } | { kind: 'traffic'; t: TrafficCar } | null = null;
+    let bd = 4.2;
+    for (const v of this.allVehicles) {
+      if (v.wrecked || v.driver === 'player') continue;
+      const d = Math.hypot(v.position.x - p.x, v.position.z - p.z) - 1.2;
+      if (d < bd) {
+        bd = d;
+        best = { kind: 'vehicle', v };
+      }
+    }
+    const t = this.traffic.nearest(p.x, p.z, bd + 1.2);
+    if (t && Math.hypot(t.pos.x - p.x, t.pos.y - p.z) - 1.2 < bd) best = { kind: 'traffic', t };
+    return best;
+  }
+
+  private enter(target: NonNullable<ReturnType<Game['nearestEnterable']>>) {
+    let v: Vehicle;
+    if (target.kind === 'traffic') {
+      v = this.promoteTraffic(target.t, 0);
+      this.police.report('carjack', this.copsNear(60));
+      this.peds.panic(v.position.x, v.position.z, 25);
+    } else {
+      v = target.v;
+      if (this.police.isPolice(v)) {
+        this.police.release(v);
+        this.vehicles.push(v);
+        this.police.report('copHit', true);
+      } else if (v.driver === 'ai') {
+        this.police.report('carjack', true);
+      }
+    }
+    v.controls.handbrake = false;
+    v.body.wakeUp();
+    this.player.enterVehicle(v);
+    this.everDriven.add(v);
+  }
+
+  /** Swap a kinematic traffic car for a fully simulated Vehicle. */
+  promoteTraffic(t: TrafficCar, speed: number) {
+    const v = new Vehicle(this.physics, this.renderer.scene, t.style, t.pos.x, 0.95, t.pos.y, t.yaw);
+    const f = [Math.cos(t.yaw), -Math.sin(t.yaw)];
+    v.body.setLinvel({ x: f[0] * speed, y: 0, z: f[1] * speed }, true);
+    v.controls = { throttle: 0, steer: 0, handbrake: false };
+    this.traffic.remove(t);
+    this.vehicles.push(v);
+    return v;
+  }
+
+  private copsNear(r: number) {
+    const p = this.player.position;
+    return this.police.units.some((u) => Math.hypot(u.vehicle.position.x - p.x, u.vehicle.position.z - p.z) < r);
+  }
+
+  // ---------------------------------------------------------------------------
+  private fixedStep(dt: number) {
+    const inp = this.input;
+    const pl = this.player;
+    const frozen = this.freezeT > 0 || this.respawnT > 0;
+    this.freezeT = Math.max(0, this.freezeT - dt);
+
+    if (pl.vehicle) {
+      const throttle = frozen ? 0 : inp.axis(['KeyS', 'ArrowDown'], ['KeyW', 'ArrowUp']);
+      const steer = frozen ? 0 : inp.axis(['KeyD', 'ArrowRight'], ['KeyA', 'ArrowLeft']);
+      pl.vehicle.controls = { throttle, steer, handbrake: inp.isDown('Space') || frozen };
+    } else {
+      const fwd = frozen ? 0 : inp.axis(['KeyS', 'ArrowDown'], ['KeyW', 'ArrowUp']);
+      const right = frozen ? 0 : inp.axis(['KeyA', 'ArrowLeft'], ['KeyD', 'ArrowRight']);
+      const y = this.rig.yaw;
+      const fx = Math.cos(y), fz = -Math.sin(y);
+      const move = new THREE.Vector2(fx * fwd + -fz * right, fz * fwd + fx * right);
+      if (move.lengthSq() > 1) move.normalize();
+      pl.fixedUpdate(dt, move, inp.isDown('ShiftLeft') || inp.isDown('ShiftRight'), inp.isDown('Space') && !frozen);
+    }
+
+    for (const v of this.allVehicles) v.fixedUpdate(dt);
+
+    const ppos = pl.position;
+    const obstacles: { x: number; z: number; yaw: number | null }[] = this.allVehicles.map((v) => ({ x: v.position.x, z: v.position.z, yaw: Math.abs(v.speed) > 2 ? v.yaw : null }));
+    if (!pl.vehicle) obstacles.push({ x: ppos.x, z: ppos.z, yaw: null });
+    for (const p of this.peds.peds) if (p.state !== 'down') obstacles.push({ x: p.pos.x, z: p.pos.z, yaw: null });
+    this.traffic.fixedUpdate(dt, ppos, obstacles);
+
+    const hazards: Hazard[] = [];
+    for (const v of this.allVehicles) {
+      const lv = v.body.linvel();
+      if (Math.hypot(lv.x, lv.z) < 3) continue;
+      const d = carDims(v.style.kind);
+      hazards.push({ x: v.position.x, z: v.position.z, vx: lv.x, vz: lv.z, yaw: v.yaw, hx: d.hx, hz: d.hz, byPlayer: v.driver === 'player' });
+    }
+    const knocked = this.peds.fixedUpdate(dt, ppos, hazards);
+    for (const k of knocked) {
+      if (k.byPlayer) {
+        this.police.report('pedHit', true);
+        this.rig.addShake(0.25);
+      }
+      this.peds.panic(k.ped.pos.x, k.ped.pos.z, 30);
+    }
+
+    const tv = pl.vehicle ? pl.vehicle.body.linvel() : { x: 0, z: 0 };
+    const stopped = !pl.vehicle || Math.abs(pl.vehicle.speed) < 2.5;
+    if (this.respawnT <= 0) this.police.fixedUpdate(dt, ppos, { x: tv.x, z: tv.z }, stopped, !pl.vehicle);
+
+    this.physics.step();
+    pl.followVehicle();
+    this.handleContacts();
+    this.checkPlayerHits(dt);
+  }
+
+  private handleContacts() {
+    const pv = this.player.vehicle;
+    for (const c of this.physics.takeContacts()) {
+      const oa = this.physics.ownerOf(c.a), ob = this.physics.ownerOf(c.b);
+      for (const [self, other] of [[oa, ob], [ob, oa]] as const) {
+        if (!(self instanceof Vehicle)) continue;
+        // calibrated: ~60 kN per m/s of impact speed; < ~3 m/s does nothing
+        const dmg = clamp((c.force - 150000) / 32000, 0, 50);
+        if (dmg > 0) self.damage(self.driver === 'ai' ? dmg * 0.4 : dmg);
+        if (self === pv) {
+          if (dmg > 1) {
+            this.rig.addShake(Math.min(0.8, dmg / 20));
+            this.effects.sparks(new THREE.Vector3(self.position.x, self.position.y, self.position.z).add(new THREE.Vector3(...[self.forward[0] * 2, 0, self.forward[1] * 2])), 5);
+          }
+          if (isTraffic(other) && c.force > 120000) {
+            const t = other as TrafficCar;
+            if (this.traffic.cars.includes(t)) {
+              this.promoteTraffic(t, t.speed * 0.5);
+              this.police.report('crash', this.copsNear(45));
+            }
+          }
+          if (other instanceof Vehicle && this.police.isPolice(other) && c.force > 250000) {
+            // only counts if the player rammed the cop, not the other way round
+            const lv = self.body.linvel(), op = other.position, sp = self.position;
+            const towards = lv.x * (op.x - sp.x) + lv.z * (op.z - sp.z);
+            if (towards > 0 && Math.abs(self.speed) > 6) this.police.report('copHit', true);
+          }
+        }
+      }
+    }
+  }
+
+  /** Cars hitting the player on foot. */
+  private checkPlayerHits(dt: number) {
+    const pl = this.player;
+    this.hitCooldown = Math.max(0, this.hitCooldown - dt);
+    if (pl.vehicle || this.hitCooldown > 0 || this.respawnT > 0) return;
+    const p = pl.position;
+    const test = (x: number, z: number, yaw: number, vx: number, vz: number, kind: CarStyle['kind']) => {
+      const sp = Math.hypot(vx, vz);
+      if (sp < 5) return false;
+      const d = carDims(kind);
+      const fx = Math.cos(yaw), fz = -Math.sin(yaw);
+      const dx = p.x - x, dz = p.z - z;
+      if (Math.abs(dx * fx + dz * fz) < d.hx + 0.5 && Math.abs(-dx * fz + dz * fx) < d.hz + 0.5 && Math.abs(p.y + 0.9 - 1) < 2.5) {
+        pl.hit(vx / sp, vz / sp, sp * 0.7);
+        pl.health -= sp * 2.2;
+        this.hitCooldown = 1;
+        this.rig.addShake(0.6);
+        return true;
+      }
+      return false;
+    };
+    for (const v of this.allVehicles) {
+      const lv = v.body.linvel();
+      if (test(v.position.x, v.position.z, v.yaw, lv.x, lv.z, v.style.kind)) break;
+    }
+    for (const t of this.traffic.cars) {
+      const f = [Math.cos(t.yaw), -Math.sin(t.yaw)];
+      if (test(t.pos.x, t.pos.y, t.yaw, f[0] * t.speed, f[1] * t.speed, t.style.kind)) break;
+    }
+    if (pl.health <= 0) this.wasted();
+  }
+
+  // ---------------------------------------------------------------------------
+  private updateWorld(dt: number) {
+    this.timeOfDay = (this.timeOfDay + dt / DAY_SECONDS) % 1;
+    this.renderer.setTimeOfDay(this.timeOfDay);
+    this.builder.setNight(this.renderer.night);
+    const lights = this.renderer.night > 0.45;
+    for (const v of this.allVehicles) v.setHeadlights(lights && v.driver !== null);
+    this.traffic.setHeadlights(lights);
+    this.effects.update(dt);
+
+    // damaged cars smoke, burn and explode
+    this.smokeT -= dt;
+    const emit = this.smokeT <= 0;
+    if (emit) this.smokeT = 0.12;
+    for (const v of [...this.allVehicles]) {
+      const p = v.position;
+      const hood = new THREE.Vector3(p.x + v.forward[0] * 1.6, p.y + 0.6, p.z + v.forward[1] * 1.6);
+      if (v.wrecked) {
+        if (emit && Math.random() < 0.3) this.effects.smoke(hood, true);
+        continue;
+      }
+      if (emit && v.health < 35 && v.health > 0) this.effects.smoke(hood, v.health < 15);
+      if (v.health <= 0) {
+        if (emit) {
+          this.effects.fire(hood);
+          this.effects.smoke(hood, true);
+        }
+        if (v.onFire > 5) this.explode(v);
+      }
+      // sinking in the river
+      if (p.y < WATER_LEVEL - 0.4 && this.builder.isWater(p.x, p.z) && !v.wrecked) {
+        v.health = Math.min(v.health, 0.0001);
+        v.onFire = -1e9; // drowned engines don't explode
+        if (v === this.player.vehicle) this.player.exitVehicle();
+      }
+    }
+
+    // clean up abandoned cars far from the player
+    this.cleanupT -= dt;
+    if (this.cleanupT <= 0) {
+      this.cleanupT = 3;
+      const pp0 = this.player.position;
+      for (const v of [...this.vehicles]) {
+        if (v === this.player.vehicle || v.tags.has('parked') || v.tags.has('mission') || v.driver === 'ai') continue;
+        const d = Math.hypot(v.position.x - pp0.x, v.position.z - pp0.z);
+        if (d > 260 || (v.wrecked && d > 120)) {
+          v.dispose();
+          this.vehicles = this.vehicles.filter((x) => x !== v);
+        }
+      }
+    }
+
+    // player in water
+    const pp = this.player.position;
+    if (!this.player.vehicle && pp.y < WATER_LEVEL - 0.6 && this.respawnT <= 0) {
+      this.hud.banner('You can’t swim', 'Lady Bird Lake is for kayaks', '#4aa3ff');
+      this.startRespawn('bank', 1.5);
+    }
+    if (this.player.vehicle?.wrecked) {
+      this.player.exitVehicle();
+    }
+
+    // respawn sequence (busted / wasted)
+    if (this.respawnT > 0) {
+      this.respawnT -= dt;
+      if (this.respawnT <= 0) this.respawn();
+    }
+  }
+
+  private explode(v: Vehicle) {
+    const p = v.position;
+    const pos = new THREE.Vector3(p.x, p.y, p.z);
+    this.effects.explosion(pos);
+    v.markWrecked();
+    v.body.applyImpulse({ x: 0, y: v.body.mass() * 7, z: 0 }, true);
+    v.body.applyTorqueImpulse({ x: v.body.mass() * 2, y: 0, z: v.body.mass() * 1.5 }, true);
+    const pp = this.player.position;
+    const dPlayer = pos.distanceTo(pp);
+    this.rig.addShake(clamp(1.4 - dPlayer / 40, 0, 1.2));
+    if (this.player.vehicle === v) {
+      this.player.exitVehicle();
+      this.player.health = 0;
+      this.wasted();
+    } else if (!this.player.vehicle && dPlayer < 7) {
+      const dx = pp.x - pos.x, dz = pp.z - pos.z, l = Math.hypot(dx, dz) || 1;
+      this.player.hit(dx / l, dz / l, 14);
+      this.player.health -= 70 * (1 - dPlayer / 7) + 15;
+      if (this.player.health <= 0) this.wasted();
+    }
+    for (const o of this.allVehicles) {
+      if (o === v) continue;
+      const op = o.position;
+      const d = Math.hypot(op.x - p.x, op.z - p.z);
+      if (d < 9) {
+        o.damage(70 * (1 - d / 9));
+        o.body.applyImpulse({ x: ((op.x - p.x) / d) * o.body.mass() * 6, y: o.body.mass() * 3, z: ((op.z - p.z) / d) * o.body.mass() * 6 }, true);
+      }
+    }
+    this.peds.panic(p.x, p.z, 45);
+    if (this.everDriven.has(v)) this.police.report('explosion', this.copsNear(80));
+  }
+
+  private busted() {
+    if (this.respawnT > 0) return;
+    this.hud.banner('BUSTED', 'APD took you downtown', '#4aa3ff');
+    this.missions.abort('You got busted.');
+    this.startRespawn('policeStation', 3.5);
+    this.freezeT = 3.5;
+  }
+
+  private wasted() {
+    if (this.respawnT > 0) return;
+    this.hud.banner('WASTED', 'Brackenridge ER patched you up', '#ff5050');
+    this.missions.abort('You got wasted.');
+    this.startRespawn('hospital', 3.5);
+  }
+
+  private startRespawn(to: 'hospital' | 'policeStation' | 'bank', t: number) {
+    this.respawnTo = to;
+    this.respawnT = t;
+    document.getElementById('fade')?.classList.add('show');
+  }
+
+  private respawn() {
+    const to = this.respawnTo;
+    const pl = this.player;
+    if (pl.vehicle) pl.exitVehicle();
+    if (to === 'bank') {
+      const pp = pl.position;
+      const n = this.graph.nearestNode(pp.x, pp.z, (n) => this.builder.isWater(n.x, n.z));
+      pl.placeAt(n.x + 8, 0.2, n.z + 8);
+    } else {
+      const s = to === 'hospital' ? this.city.spawns.hospital : this.city.spawns.policeStation;
+      pl.placeAt(s.x, 0.2, s.z);
+      pl.facing = s.rot;
+      this.rig.yaw = s.rot;
+      const fee = Math.min(500, Math.round(this.cash * 0.1));
+      this.cash -= fee;
+      this.police.clear();
+      this.police.removeAll();
+      pl.health = 100;
+      if (fee > 0) this.hud.banner(to === 'hospital' ? 'Hospital bill' : 'Bail posted', `-$${fee}`, '#cccccc');
+    }
+    this.respawnTo = null;
+    document.getElementById('fade')?.classList.remove('show');
+  }
+
+  // ---------------------------------------------------------------------------
+  private syncVisuals(dt: number) {
+    for (const v of this.allVehicles) v.sync(dt);
+    this.player.sync();
+    this.traffic.sync();
+    this.peds.sync(this.renderer.camera.position);
+    const pv = this.player.vehicle;
+    if (pv && this.renderer.night > 0.45) {
+      const p = pv.position, f = pv.forward;
+      this.headlight.intensity = 60;
+      this.headlight.position.set(p.x + f[0] * 2.2, p.y + 0.3, p.z + f[1] * 2.2);
+      this.headlight.target.position.set(p.x + f[0] * 20, p.y - 1.5, p.z + f[1] * 20);
+    } else this.headlight.intensity = 0;
+  }
+
+  private updateCamera(dt: number) {
+    const pv = this.player.vehicle;
+    if (pv) {
+      const p = pv.position;
+      const lv = pv.body.linvel();
+      this.rig.update(dt, new THREE.Vector3(p.x, p.y, p.z), 'car', {
+        carYaw: pv.yaw,
+        carSpeed: pv.speed,
+        velYaw: pv.speed > 0 ? yawFromDir(lv.x, lv.z) : pv.yaw,
+        mouseIdle: this.input.mouseIdle,
+        lookBack: this.input.isDown('KeyC'),
+      });
+    } else {
+      const p = this.player.position;
+      // gently swing behind the player while walking without the mouse
+      if (this.input.mouseIdle > 2.5 && !this.input.pointerLocked) {
+        const moving = this.input.axis(['KeyS'], ['KeyW']) !== 0;
+        if (moving) this.rig.yaw += wrapAngle(this.player.facing - this.rig.yaw) * dt * 0.8;
+      }
+      this.rig.update(dt, p, 'foot', { mouseIdle: this.input.mouseIdle });
+    }
+    this.renderer.follow(pv ? new THREE.Vector3(pv.position.x, 0, pv.position.z) : this.player.position);
+  }
+
+  private updateHUD(dt: number) {
+    const pl = this.player;
+    const pv = pl.vehicle;
+    const p = pl.position;
+    let prompt = '';
+    if (!pv && this.respawnT <= 0) {
+      const t = this.nearestEnterable();
+      if (t) {
+        if (t.kind === 'traffic') prompt = 'F — steal car';
+        else if (this.police.isPolice(t.v)) prompt = 'F — steal police car';
+        else prompt = 'F — get in';
+      }
+    } else if (pv) {
+      if (pv.upright < 0.5) prompt = 'R — flip car';
+      else if (pv.health <= 0 && !pv.wrecked) prompt = 'Engine on fire — F to bail out!';
+    }
+    const m = this.missions.active;
+    const blips: Blip[] = [];
+    for (const s of this.missions.startMarkers) blips.push({ x: s.x, z: s.z, color: s.color, shape: 'square', size: s.done ? 4 : 6 });
+    if (m?.waypoint) blips.push({ x: m.waypoint.x, z: m.waypoint.z, color: m.waypoint.color ?? '#ffd34d', size: 7 });
+    const flash = Math.floor(performance.now() / 250) % 2 === 0;
+    for (const u of this.police.units) blips.push({ x: u.vehicle.position.x, z: u.vehicle.position.z, color: flash ? '#ff3b3b' : '#3b7bff', size: 4.5 });
+    const hours = (this.timeOfDay * 24) % 24;
+    const hh = Math.floor(hours), mm = Math.floor((hours - hh) * 60);
+    const clock = `${((hh + 11) % 12) + 1}:${String(mm).padStart(2, '0')} ${hh < 12 ? 'AM' : 'PM'}`;
+    this.hud.update(dt, {
+      cash: this.cash,
+      stars: this.police.displayStars,
+      starsFlashing: this.police.displayStars > 0 && !this.police.seen,
+      health: pl.health,
+      driving: !!pv,
+      speedMph: pv ? Math.abs(pv.speed) * MPH : 0,
+      carHealth: pv ? pv.health : 0,
+      prompt,
+      objective: m?.objective ?? '',
+      timer: m?.timer ?? null,
+      street: this.streetName(p.x, p.z),
+      clock,
+      bust: this.police.bust,
+      playerX: p.x,
+      playerZ: p.z,
+      heading: this.rig.yaw,
+      blips,
+      fps: this.fpsSmooth,
+    });
+  }
+
+  private streetCache = { x: 1e9, z: 1e9, name: '' };
+  private streetName(x: number, z: number) {
+    const c = this.streetCache;
+    if (Math.hypot(c.x - x, c.z - z) > 3) {
+      const { edge, dist } = this.graph.nearestEdge(x, z);
+      c.name = dist < 25 ? edge.name ?? '' : this.builder.isWater(x, z) ? 'Lady Bird Lake' : 'Downtown Austin';
+      c.x = x;
+      c.z = z;
+    }
+    return c.name;
+  }
+
+  // ---------------------------------------------------------------------------
+  private missionContext(): MissionContext {
+    return {
+      city: this.city,
+      graph: this.graph,
+      physics: this.physics,
+      playerPos: () => this.player.position,
+      playerVehicle: () => this.player.vehicle,
+      spawnVehicle: (style, x, z, yaw) => {
+        const v = new Vehicle(this.physics, this.renderer.scene, style, x, 1.0, z, yaw);
+        this.vehicles.push(v);
+        return v;
+      },
+      removeVehicle: (v) => {
+        if (this.player.vehicle === v) return;
+        v.dispose();
+        this.vehicles = this.vehicles.filter((x) => x !== v);
+      },
+      teleportPlayerVehicle: (x, z, yaw) => this.player.vehicle?.teleport(x, 1.0, z, yaw),
+      freezePlayer: (s) => (this.freezeT = s),
+      stars: () => this.police.displayStars,
+      raiseWanted: (l) => this.police.raise(l),
+      addCash: (n) => {
+        this.cash += n;
+        try {
+          localStorage.setItem('lsr.cash', String(this.cash));
+        } catch {
+          /* ignore */
+        }
+      },
+      banner: (t, s, c) => this.hud.banner(t, s, c),
+    };
+  }
+}
+
+function isTraffic(o: unknown): boolean {
+  return !!o && typeof o === 'object' && 'curve' in (o as object) && 'cruise' in (o as object);
+}

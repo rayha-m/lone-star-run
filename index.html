@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Lone Star Run</title>
+    <meta name="description" content="An open-world driving sandbox set in Austin, TX. Built with TypeScript, Three.js and Rapier." />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <canvas id="game"></canvas>
+    <div id="ui"></div>
+    <div id="fade"></div>
+    <div id="title" class="show">
+      <div class="title-card">
+        <div class="logo">LONE STAR <span>RUN</span></div>
+        <div class="tagline">Austin, Texas · open-world prototype</div>
+        <div id="loading" class="loading">Building the city…</div>
+        <button id="play" class="play" disabled>Click to play</button>
+        <div class="controls">
+          <div><b>W A S D</b> move / drive</div>
+          <div><b>Mouse</b> look (click to capture)</div>
+          <div><b>Shift</b> sprint · <b>Space</b> jump / handbrake</div>
+          <div><b>F</b> get in / steal / get out</div>
+          <div><b>R</b> flip car · <b>C</b> look back</div>
+          <div><b>T</b> fast-forward time · <b>H</b> controls</div>
+        </div>
+        <div class="hint">Walk into a colored marker to start a mission.</div>
+      </div>
+    </div>
+    <div id="help" class="help">
+      <b>Controls</b><br />
+      WASD move / drive · Mouse look · Shift sprint<br />
+      Space jump / handbrake · F enter / exit / steal<br />
+      R flip car · C look back · T fast-forward time · H hide
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
