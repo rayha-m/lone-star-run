@@ -69,9 +69,7 @@ export class Remote {
       });
       link.onError((e) => {
         this.status =
-          e === 'network' || e === 'server-error' || e === 'socket-error'
-            ? 'Couldn’t reach the pairing server from here. Phone control works on your deployed site (e.g. Vercel) or `npm run dev -- --host`.'
-            : `Connection problem (${e})`;
+          'Couldn’t reach the pairing servers from here. Check your internet connection. (In the Claude preview this is expected — use your Vercel link.)';
         this.render();
       });
       link.onMessage((m) => {
@@ -88,7 +86,10 @@ export class Remote {
 
   padUrl() {
     const u = new URL('pad.html', location.href);
-    u.search = new URLSearchParams(location.search).get('link') === 'local' ? '?link=local' : '';
+    const q = new URLSearchParams(location.search);
+    const keep = new URLSearchParams();
+    for (const k of ['link', 'broker']) if (q.get(k)) keep.set(k, q.get(k)!);
+    u.search = keep.toString() ? '?' + keep.toString() : '';
     u.hash = this.code;
     return u.toString();
   }
@@ -116,7 +117,7 @@ export class Remote {
   /** Feed the phone's state into Input; call once per frame. */
   update(dt: number, hud: Omit<HostStatus, 't'>) {
     const s = this.last;
-    const fresh = s && performance.now() - this.lastT < 600; // stale = released
+    const fresh = s && performance.now() - this.lastT < 1000; // stale = released
     this.input.setPad(
       fresh && s
         ? {

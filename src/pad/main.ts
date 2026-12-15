@@ -18,7 +18,9 @@ const h = (html: string) => {
 };
 
 const state = { lx: 0, ly: 0, rx: 0, ry: 0, tilt: null as number | null, held: new Set<string>(), toggles: new Set<string>() };
-let link: Link | null = null;
+let link: (Link & { via(): string }) | null = null;
+let lastSent = '';
+let lastSentT = 0;
 let status: HostStatus | null = null;
 let mode: 'car' | 'foot' = 'foot';
 let tiltOn = false;
@@ -65,7 +67,7 @@ async function connect(code: string) {
   root.innerHTML = '';
   const s = h(`<div class="screen"><div class="logo">LONE STAR <span>RUN</span></div><div class="muted">Connecting to the game…</div></div>`);
   root.appendChild(s);
-  const timeout = setTimeout(() => startScreen('Couldn’t find the game. Check the code, and that the pairing screen is open on your computer.'), 15000);
+  const timeout = setTimeout(() => startScreen('Couldn’t find the game. Check the code, that the game is open on your computer with the pairing screen showing (press P), and that both devices are online.'), 20000);
   try {
     link = await padLink(code);
   } catch (e) {
@@ -74,7 +76,7 @@ async function connect(code: string) {
   }
   link.onError((e) => {
     clearTimeout(timeout);
-    startScreen(e === 'peer-unavailable' ? 'No game with that code. Press P in the game to see the current code.' : `Connection problem (${e}).`);
+    startScreen(e === 'relay-unavailable' ? 'Couldn’t reach the game over this network. Try switching your phone between Wi-Fi and cellular, then scan again.' : `Connection problem (${e}).`);
   });
   link.onOpen(() => {
     clearTimeout(timeout);
@@ -126,7 +128,7 @@ function renderTop() {
   const hp = s ? Math.max(0, Math.min(100, s.health)) : 100;
   const ar = s ? Math.max(0, Math.min(100, s.armor)) : 0;
   topEl.innerHTML = `
-    <span class="dot"></span>
+    <span class="dot" title="${link?.via() === 'relay' ? 'connected through the relay' : 'connected directly'}"></span>
     <span class="who">${s?.name ?? ''}</span>
     <span class="bars"><span class="bar"><i style="width:${hp}%"></i></span><span class="bar armor"><i style="width:${ar}%"></i></span></span>
     <span class="stars">${s && s.stars ? '★'.repeat(s.stars) : ''}</span>
@@ -305,7 +307,15 @@ async function toggleTilt() {
 function send() {
   if (!link) return;
   const b = [...state.held, ...state.toggles];
-  link.send({ t: 's', lx: state.lx, ly: state.ly, rx: state.rx, ry: state.ry, tilt: mode === 'car' && tiltOn ? state.tilt : null, b });
+  const r2 = (v: number) => Math.round(v * 100) / 100;
+  const msg = { t: 's' as const, lx: r2(state.lx), ly: r2(state.ly), rx: Math.round(state.rx), ry: Math.round(state.ry), tilt: mode === 'car' && tiltOn && state.tilt !== null ? r2(state.tilt) : null, b };
+  // only send when something changed, plus a heartbeat (keeps the relay route light)
+  const key = JSON.stringify({ ...msg, rx: 0, ry: 0 });
+  const now = performance.now();
+  if (key === lastSent && !msg.rx && !msg.ry && now - lastSentT < 200) return;
+  lastSent = key;
+  lastSentT = now;
+  link.send(msg);
   state.rx = state.ry = 0;
 }
 

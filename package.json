@@ -14,6 +14,7 @@
   "license": "MIT",
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.21.0",
+    "mqtt": "^5.17.0",
     "peerjs": "^1.5.4",
     "qrcode-generator": "^1.4.4",
     "three": "^0.187.0"

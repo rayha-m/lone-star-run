@@ -10,6 +10,7 @@ const CDN = {
   'three/examples/jsm/': 'https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/',
   '@dimforge/rapier3d-compat': 'https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.21.0/dist/rapier.mjs',
   peerjs: 'https://cdn.jsdelivr.net/npm/peerjs@1.5.4/+esm',
+  mqtt: 'https://cdn.jsdelivr.net/npm/mqtt@5.17.0/dist/mqtt.esm.js',
 };
 
 function importMap(): Plugin {
@@ -32,7 +33,7 @@ export default defineConfig(({ mode }) => {
       rollupOptions: {
         // two pages: the game, and the phone controller (pad.html)
         input: { main: 'index.html', pad: 'pad.html' },
-        ...(cdn ? { external: (id: string) => id === 'three' || id.startsWith('three/') || id === '@dimforge/rapier3d-compat' || id === 'peerjs' } : {}),
+        ...(cdn ? { external: (id: string) => id === 'three' || id.startsWith('three/') || id === '@dimforge/rapier3d-compat' || id === 'peerjs' || id === 'mqtt' } : {}),
       },
     },
   };
